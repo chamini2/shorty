@@ -47,16 +47,23 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
     private let detailDateFormatter = ClipboardItemDetailBuilder.defaultDateFormatter()
     private var mode: ClipboardPickerMode = .all
-    private var history: [ClipboardItem] = []
+    private var pinnedItems: [ClipboardItem] = []
+    private var historyItems: [ClipboardItem] = []
+    private var nextCursor: ClipboardHistoryCursor?
+    private var isLoadingNextPage = false
+    private var isSearchPending = false
+    private var searchGeneration = 0
+    private let searchQueue = DispatchQueue(label: "com.shorty.clipboard.search", qos: .userInitiated)
     private var snippetGroups: [SnippetGroup] = []
     private var currentFolder: ClipboardPickerFolder?
     private var query = ""
     private var entries: [ClipboardPickerEntry] = []
     private var selectedIndex = -1
+    private var onSearch: (@Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage)?
     private var onSelect: ((ClipboardPickerResult, ClipboardPickerActivationMode) -> Void)?
     private var onCancel: (() -> Void)?
     private var onDelete: ((ClipboardItem) -> Void)?
-    private var onTogglePin: ((ClipboardItem) -> [ClipboardItem])?
+    private var onTogglePin: ((ClipboardItem) -> Void)?
     private var closesBoxOnSelect = true
     private var savedSelection: NSRange?
     private var sourceIconCache: [String: NSImage] = [:]
@@ -145,6 +152,9 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         query = ""
         searchField.stringValue = ""
         savedSelection = nil
+        isSearchPending = false
+        isLoadingNextPage = false
+        searchGeneration += 1
         handler?()
     }
 
@@ -155,7 +165,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             searchField.stringValue = ""
             query = ""
             savedSelection = nil
-            applyFilter(resetSelection: true)
+            reloadPagesSynchronously(resetSelection: true)
             return true
         }
 
@@ -164,42 +174,48 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
     func show(
         mode: ClipboardPickerMode,
-        history: [ClipboardItem],
         snippetGroups: [SnippetGroup],
         closesBoxOnSelect: Bool = true,
+        onSearch: (@Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage)? = nil,
         onSelect: @escaping (ClipboardPickerResult, ClipboardPickerActivationMode) -> Void,
         onCancel: (() -> Void)? = nil,
         onDelete: ((ClipboardItem) -> Void)? = nil,
-        onTogglePin: ((ClipboardItem) -> [ClipboardItem])? = nil
+        onTogglePin: ((ClipboardItem) -> Void)? = nil
     ) {
         self.mode = mode
-        self.history = history
         self.snippetGroups = snippetGroups
         self.closesBoxOnSelect = closesBoxOnSelect
         self.currentFolder = nil
         self.query = ""
         self.savedSelection = nil
+        self.onSearch = onSearch
         self.onSelect = onSelect
         self.onDelete = onDelete
         self.onTogglePin = onTogglePin
         self.onCancel = onCancel
+        self.nextCursor = nil
+        self.isLoadingNextPage = false
+        self.isSearchPending = false
+        self.searchGeneration += 1
         searchField.stringValue = ""
         updateHeader()
 
-        applyFilter(resetSelection: true)
+        reloadPagesSynchronously(resetSelection: true)
     }
 
     func refresh(
-        history: [ClipboardItem],
         snippetGroups: [SnippetGroup],
         showsLinkPreviews: Bool
     ) {
-        self.history = history
+        let previousSelectedID = entries.indices.contains(selectedIndex) ? entries[selectedIndex].id : nil
+        let loadedCount = max(ClipboardConstants.pageSize, historyItems.count)
+
         self.snippetGroups = snippetGroups
         self.showsLinkPreviews = showsLinkPreviews
         if let folder = currentFolder {
             let roots = ClipboardPickerSearch.rootEntries(
-                history: history,
+                pinned: [],
+                history: [],
                 snippetGroups: snippetGroups,
                 query: "",
                 mode: mode
@@ -207,7 +223,11 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             currentFolder = roots.compactMap(\.folder).first(where: { $0.id == folder.id })
         }
         updateHeader()
-        applyFilter(resetSelection: false)
+        reloadPagesSynchronously(
+            resetSelection: false,
+            preferredEntryID: previousSelectedID,
+            pageLimit: loadedCount
+        )
     }
 
     func switchMode(_ mode: ClipboardPickerMode) {
@@ -217,7 +237,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         savedSelection = nil
         searchField.stringValue = ""
         updateHeader()
-        applyFilter(resetSelection: true)
+        reloadPagesSynchronously(resetSelection: true)
     }
 
     func hide() {
@@ -404,11 +424,36 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         scrollView.drawsBackground = false
         scrollView.wantsLayer = true
         scrollView.layer?.masksToBounds = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(scrollViewBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+    }
+
+    @objc
+    private func scrollViewBoundsDidChange(_ notification: Notification) {
+        loadNextPageIfNeeded()
+    }
+
+    private var pageStep: Int {
+        let viewportHeight = scrollView.contentView.bounds.height
+        guard viewportHeight > 0 else {
+            return 10
+        }
+        return max(1, Int(floor(viewportHeight / Metrics.rowHeight)) - 1)
     }
 
     func controlTextDidChange(_ notification: Notification) {
         query = searchField.stringValue
-        applyFilter(resetSelection: true)
+        if currentFolder != nil || mode == .snippetsOnly {
+            applyFilter(resetSelection: true)
+            return
+        }
+
+        searchFirstPageAsynchronously()
     }
 
     func control(
@@ -423,6 +468,22 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(by: 1)
+            return true
+
+        // AppKit maps `cmd+up` and `cmd+down` in a text field to
+        // `moveToBeginningOfDocument:` / `moveToEndOfDocument:`; the picker
+        // treats them as viewport page jumps alongside `PageUp` / `PageDown`.
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)),
+            #selector(NSResponder.pageUp(_:)),
+            #selector(NSResponder.scrollPageUp(_:)):
+            moveSelection(by: -pageStep)
+            return true
+
+        case #selector(NSResponder.moveToEndOfDocument(_:)),
+            #selector(NSResponder.pageDown(_:)),
+            #selector(NSResponder.scrollPageDown(_:)):
+            loadNextPageSynchronouslyIfNeeded(forStep: pageStep)
+            moveSelection(by: pageStep)
             return true
 
         case #selector(NSResponder.moveLeft(_:)):
@@ -477,13 +538,153 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
     }
 
+    private func flushPendingSearchIfNeeded() {
+        guard isSearchPending else {
+            return
+        }
+
+        reloadPagesSynchronously(resetSelection: true)
+    }
+
+    private func reloadPagesSynchronously(
+        resetSelection: Bool,
+        preferredEntryID: String? = nil,
+        pageLimit: Int = ClipboardConstants.pageSize
+    ) {
+        searchGeneration += 1
+        isLoadingNextPage = false
+        isSearchPending = false
+
+        if mode == .all, currentFolder == nil, let onSearch {
+            let page = onSearch(query, nil, max(ClipboardConstants.pageSize, pageLimit))
+            pinnedItems = page.pinned
+            historyItems = page.items
+            nextCursor = page.nextCursor
+        } else {
+            pinnedItems = []
+            historyItems = []
+            nextCursor = nil
+        }
+
+        applyFilter(resetSelection: resetSelection, preferredEntryID: preferredEntryID)
+    }
+
+    private func searchFirstPageAsynchronously() {
+        searchGeneration += 1
+        let generation = searchGeneration
+        let activeQuery = query
+        isLoadingNextPage = false
+
+        guard let onSearch else {
+            isSearchPending = false
+            applyFilter(resetSelection: true)
+            return
+        }
+
+        isSearchPending = true
+        searchQueue.async { [weak self] in
+            let page = onSearch(activeQuery, nil, ClipboardConstants.pageSize)
+            DispatchQueue.main.async {
+                guard let self, self.searchGeneration == generation else {
+                    return
+                }
+                self.isSearchPending = false
+                self.pinnedItems = page.pinned
+                self.historyItems = page.items
+                self.nextCursor = page.nextCursor
+                self.applyFilter(resetSelection: true)
+            }
+        }
+    }
+
+    private func loadNextPageIfNeeded() {
+        guard mode == .all,
+              currentFolder == nil,
+              !isLoadingNextPage,
+              !isSearchPending,
+              let cursor = nextCursor,
+              let onSearch else {
+            return
+        }
+
+        let visibleRect = scrollView.contentView.bounds
+        let visibleRows = tableView.rows(in: visibleRect)
+        let lastVisibleRow = visibleRows.location + visibleRows.length
+        let nearBottomByScroll = lastVisibleRow >= entries.count - 15
+        let nearBottomBySelection = selectedIndex >= entries.count - 15
+        guard nearBottomByScroll || nearBottomBySelection else {
+            return
+        }
+
+        isLoadingNextPage = true
+        let generation = searchGeneration
+        let activeQuery = query
+
+        searchQueue.async { [weak self] in
+            let page = onSearch(activeQuery, cursor, ClipboardConstants.pageSize)
+            DispatchQueue.main.async {
+                guard let self, self.searchGeneration == generation else {
+                    return
+                }
+                self.isLoadingNextPage = false
+                self.appendNextPage(page)
+            }
+        }
+    }
+
+    private func loadNextPageSynchronouslyIfNeeded(forStep step: Int) {
+        flushPendingSearchIfNeeded()
+
+        guard mode == .all,
+              currentFolder == nil,
+              let cursor = nextCursor,
+              let onSearch,
+              selectedIndex + step >= entries.count - 1 else {
+            return
+        }
+
+        // Invalidate any in-flight background page load for the same cursor so
+        // it cannot append a duplicate page when it returns to the main thread.
+        searchGeneration += 1
+        isLoadingNextPage = false
+
+        let page = onSearch(query, cursor, ClipboardConstants.pageSize)
+        appendNextPage(page)
+    }
+
+    private func appendNextPage(_ page: ClipboardHistoryPage) {
+        nextCursor = page.nextCursor
+        guard !page.items.isEmpty else {
+            return
+        }
+
+        let savedOrigin = scrollView.contentView.bounds.origin
+        historyItems.append(contentsOf: page.items)
+        entries = ClipboardPickerSearch.rootEntries(
+            pinned: pinnedItems,
+            history: historyItems,
+            snippetGroups: snippetGroups,
+            query: query,
+            mode: mode
+        )
+        resizePanelForCurrentEntries()
+        tableView.reloadData()
+        syncTableWidth()
+        if entries.indices.contains(selectedIndex), entries[selectedIndex].isSelectable {
+            tableView.selectRowIndexes(IndexSet(integer: selectedIndex), byExtendingSelection: false)
+        }
+        scrollView.contentView.scroll(to: savedOrigin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
     private func applyFilter(resetSelection: Bool, preferredEntryID: String? = nil) {
         if let currentFolder {
             entries = ClipboardPickerSearch.folderEntries(in: currentFolder, query: query)
             entries.append(.back(".."))
         } else {
             entries = ClipboardPickerSearch.rootEntries(
-                history: history,
+                pinned: pinnedItems,
+                history: historyItems,
                 snippetGroups: snippetGroups,
                 query: query,
                 mode: mode
@@ -500,7 +701,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         resizePanelForCurrentEntries()
         tableView.reloadData()
         syncTableWidth()
-        selectCurrentRow(anchorContextAbove: true)
+        selectCurrentRow(anchorContextAbove: resetSelection && preferredEntryID == nil)
         prefetchLinkPreviews()
     }
 
@@ -737,6 +938,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func moveSelection(by offset: Int) {
+        flushPendingSearchIfNeeded()
+
         let selectableIndices = entries.indices.filter { entries[$0].isSelectable }
         guard !selectableIndices.isEmpty else {
             return
@@ -753,6 +956,9 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         selectedIndex = selectableIndices[nextPosition]
         selectCurrentRow()
+        if offset > 0 {
+            loadNextPageIfNeeded()
+        }
     }
 
     private func selectHoveredRow(_ row: Int) {
@@ -780,11 +986,13 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func activateSelected(activationMode: ClipboardPickerActivationMode) {
+        flushPendingSearchIfNeeded()
         activate(row: selectedIndex, activationMode: activationMode)
     }
 
     private func enterSelectedFolderIfNeeded() -> Bool {
-        enterFolder(at: selectedIndex)
+        flushPendingSearchIfNeeded()
+        return enterFolder(at: selectedIndex)
     }
 
     private func enterFolder(at row: Int) -> Bool {
@@ -795,6 +1003,9 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         currentFolder = folder
         query = ""
         searchField.stringValue = ""
+        isSearchPending = false
+        isLoadingNextPage = false
+        searchGeneration += 1
         updateHeader()
         applyFilter(resetSelection: true)
         return true
@@ -803,6 +1014,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     /// Pins or unpins the selected history entry and keeps selection on it so
     /// the user immediately sees where it moved (and can press `⌘.` again to undo).
     private func togglePinSelectedHistoryItem() -> Bool {
+        flushPendingSearchIfNeeded()
+
         guard let onTogglePin,
               entries.indices.contains(selectedIndex),
               case let .history(item) = entries[selectedIndex] else {
@@ -812,8 +1025,13 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         let targetID = ClipboardPickerEntry.history(item).id
         let previousIndex = selectedIndex
-        history = onTogglePin(item)
-        applyFilter(resetSelection: true, preferredEntryID: targetID)
+        let loadedCount = max(ClipboardConstants.pageSize, historyItems.count)
+        onTogglePin(item)
+        reloadPagesSynchronously(
+            resetSelection: true,
+            preferredEntryID: targetID,
+            pageLimit: loadedCount
+        )
 
         if !entries.indices.contains(selectedIndex) || entries[selectedIndex].id != targetID {
             selectedIndex = min(previousIndex, entries.indices.last ?? 0)
@@ -830,6 +1048,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     /// it was so a run of deletes does not jump about. Snippets come from the
     /// config, so they are not ours to delete.
     private func deleteSelectedHistoryItem() -> Bool {
+        flushPendingSearchIfNeeded()
+
         guard entries.indices.contains(selectedIndex),
               case let .history(item) = entries[selectedIndex] else {
             NSSound.beep()
@@ -837,7 +1057,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
 
         onDelete?(item)
-        history.removeAll { $0.id == item.id }
+        pinnedItems.removeAll { $0.id == item.id }
+        historyItems.removeAll { $0.id == item.id }
 
         let previousIndex = selectedIndex
         applyFilter(resetSelection: true)
@@ -894,7 +1115,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         query = ""
         searchField.stringValue = ""
         updateHeader()
-        applyFilter(resetSelection: true, preferredEntryID: parentEntryID)
+        reloadPagesSynchronously(resetSelection: true, preferredEntryID: parentEntryID)
         return true
     }
 

@@ -24,9 +24,15 @@ public struct ClipboardSettings: Equatable, Sendable {
     /// never touching the network unless opted in.
     public let linkPreviewsEnabled: Bool
 
-    /// How many copies are kept. Text entries cost a few hundred bytes each,
-    /// so the default is generous enough to search rather than to undo.
-    public let historyLimit: Int
+    /// Optional count cap on unpinned entries. Nil relies on `historyDays`
+    /// and `historyMaxBytes` instead.
+    public let historyLimit: Int?
+
+    /// How many days to keep unpinned entries (`nil` disables age pruning).
+    public let historyDays: Int?
+
+    /// Maximum total bytes for unpinned entries (`nil` disables size pruning).
+    public let historyMaxBytes: Int?
 
     /// Whether the words in a copied picture are read, so a screenshot is
     /// searchable by what it says. On-device and off the copy path; off for
@@ -35,11 +41,15 @@ public struct ClipboardSettings: Equatable, Sendable {
 
     public init(
         linkPreviewsEnabled: Bool = false,
-        historyLimit: Int = ClipboardConstants.maxStoredItems,
+        historyLimit: Int? = nil,
+        historyDays: Int? = ClipboardConstants.defaultHistoryDays,
+        historyMaxBytes: Int? = ClipboardConstants.defaultHistoryMaxBytes,
         readsPictures: Bool = true
     ) {
         self.linkPreviewsEnabled = linkPreviewsEnabled
         self.historyLimit = historyLimit
+        self.historyDays = historyDays
+        self.historyMaxBytes = historyMaxBytes
         self.readsPictures = readsPictures
     }
 }
@@ -69,18 +79,41 @@ public enum ClipboardSettingsParser {
                 settings = ClipboardSettings(
                     linkPreviewsEnabled: try boolean(from: pair.value, name: name),
                     historyLimit: settings.historyLimit,
+                    historyDays: settings.historyDays,
+                    historyMaxBytes: settings.historyMaxBytes,
                     readsPictures: settings.readsPictures
                 )
             case "history-limit":
                 settings = ClipboardSettings(
                     linkPreviewsEnabled: settings.linkPreviewsEnabled,
-                    historyLimit: try count(from: pair.value, name: name),
+                    historyLimit: try optionalPositiveCount(from: pair.value, name: name),
+                    historyDays: settings.historyDays,
+                    historyMaxBytes: settings.historyMaxBytes,
+                    readsPictures: settings.readsPictures
+                )
+            case "history-days":
+                settings = ClipboardSettings(
+                    linkPreviewsEnabled: settings.linkPreviewsEnabled,
+                    historyLimit: settings.historyLimit,
+                    historyDays: try optionalPositiveCount(from: pair.value, name: name),
+                    historyMaxBytes: settings.historyMaxBytes,
+                    readsPictures: settings.readsPictures
+                )
+            case "history-max-mb":
+                let megabytes = try optionalPositiveCount(from: pair.value, name: name)
+                settings = ClipboardSettings(
+                    linkPreviewsEnabled: settings.linkPreviewsEnabled,
+                    historyLimit: settings.historyLimit,
+                    historyDays: settings.historyDays,
+                    historyMaxBytes: megabytes.map { $0 * 1024 * 1024 },
                     readsPictures: settings.readsPictures
                 )
             case "read-images":
                 settings = ClipboardSettings(
                     linkPreviewsEnabled: settings.linkPreviewsEnabled,
                     historyLimit: settings.historyLimit,
+                    historyDays: settings.historyDays,
+                    historyMaxBytes: settings.historyMaxBytes,
                     readsPictures: try boolean(from: pair.value, name: name)
                 )
             default:
@@ -91,9 +124,14 @@ public enum ClipboardSettingsParser {
         return settings
     }
 
-    private static func count(from node: Node, name: String) throws -> Int {
+    private static func optionalPositiveCount(from node: Node, name: String) throws -> Int? {
+        let raw = (node.string ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        if falseValues.contains(raw) {
+            return nil
+        }
+
         guard let value = node.int, value > 0 else {
-            throw ClipboardSettingsError.invalidBlock("Setting `\(name)` must be a whole number above zero.")
+            throw ClipboardSettingsError.invalidBlock("Setting `\(name)` must be a whole number above zero, or `off`.")
         }
 
         return value

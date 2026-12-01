@@ -124,6 +124,7 @@ The picker is a floating panel with a search box. Choosing an item pastes it int
 | --- | --- |
 | type | Filter history and snippets |
 | `up` / `down` | Move selection |
+| `cmd+up` / `cmd+down` | Jump a page up or down |
 | `right` | Open folder |
 | `left` / `escape` | Leave folder; `escape` at the top closes the picker |
 | `return` | Paste |
@@ -141,18 +142,19 @@ the search box needs for deleting to the start of the line.
 
 ### Clipboard History
 
-- Keeps the last 1000 items, newest first, without duplicates, as one scrollable
-  list. Text costs a few hundred bytes an entry, so the history is something to
-  search rather than a short undo stack. Set your own with:
+- Keeps unpinned history for **30 days** up to **500 MB** total, without duplicates, loaded in pages as you scroll. Set your own retention with:
 
   ```yaml
   clipboard:
-    history-limit: 10000
+    history-days: 30
+    history-max-mb: 500
+    # Optional count cap:
+    # history-limit: 10000
   ```
 
 - Keeps plain text and rich text (RTF, HTML, etc.).
 - Pinned items (`cmd+.`) live in a `Pinned` section just above `History` and are
-  never evicted by `history-limit`.
+  never evicted by retention limits.
 - Keeps copied images, up to 10 MB each, beside the history in `ClipboardAssets/`. Pasting writes the image data, not a file path.
 - Reads the words in a copied picture, so a screenshot of an error or a page of
   code is listed by what it says and found by searching for it. Reading happens

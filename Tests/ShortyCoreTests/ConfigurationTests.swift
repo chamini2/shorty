@@ -110,6 +110,7 @@ final class ConfigurationTests: XCTestCase {
 
         let configuration = try ConfigurationLoader.load(from: url)
         let entries = ClipboardPickerSearch.rootEntries(
+            pinned: [],
             history: [],
             snippetGroups: configuration.snippetGroups,
             query: "",

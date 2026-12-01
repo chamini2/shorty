@@ -30,6 +30,17 @@ final class ClipboardSettingsTests: XCTestCase {
         }
     }
 
+    func testHistoryRetentionSettingsCanBeConfiguredOrDisabled() throws {
+        let custom = try settings("clipboard:\n  history-days: 14\n  history-max-mb: 250\n  history-limit: 5000")
+        XCTAssertEqual(custom.historyDays, 14)
+        XCTAssertEqual(custom.historyMaxBytes, 250 * 1024 * 1024)
+        XCTAssertEqual(custom.historyLimit, 5000)
+
+        let disabled = try settings("clipboard:\n  history-days: off\n  history-max-mb: 0")
+        XCTAssertNil(disabled.historyDays)
+        XCTAssertNil(disabled.historyMaxBytes)
+    }
+
     func testOnlyRealLinksAreTreatedAsLinks() {
         XCTAssertEqual(
             ClipboardItemDetailBuilder.kind(for: ClipboardItem(plainText: "https://github.com/cmlad/shorty")),

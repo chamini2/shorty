@@ -125,7 +125,10 @@ public enum ClipboardPickerResult: Equatable, Identifiable, Sendable {
 }
 
 public enum ClipboardPickerSearch {
+    /// Builds the root list from DB-filtered, cursor-paginated clipboard rows
+    /// while filtering in-memory snippet groups by `query`.
     public static func rootEntries(
+        pinned: [ClipboardItem],
         history: [ClipboardItem],
         snippetGroups: [SnippetGroup],
         query: String,
@@ -149,24 +152,14 @@ public enum ClipboardPickerSearch {
         }
 
         if mode == .all {
-            let pinnedEntries = rootEntriesMatching(
-                rootPinnedEntries(history),
-                query: normalizedQuery
-            )
-
-            if !pinnedEntries.isEmpty {
+            if !pinned.isEmpty {
                 entries.append(.header("Pinned"))
-                entries.append(contentsOf: pinnedEntries)
+                entries.append(contentsOf: pinned.map { .history($0) })
             }
 
-            let historyEntries = rootEntriesMatching(
-                rootHistoryEntries(history),
-                query: normalizedQuery
-            )
-
-            if !historyEntries.isEmpty || (normalizedQuery.isEmpty && pinnedEntries.isEmpty) {
+            if !history.isEmpty || (normalizedQuery.isEmpty && pinned.isEmpty) {
                 entries.append(.header("History"))
-                entries.append(contentsOf: historyEntries.isEmpty ? [.empty("No clipboard history")] : historyEntries)
+                entries.append(contentsOf: history.isEmpty ? [.empty("No clipboard history")] : history.map { .history($0) })
             }
         }
 
@@ -193,51 +186,6 @@ public enum ClipboardPickerSearch {
         )
 
         return entries.isEmpty ? [.empty("No matches")] : entries
-    }
-
-    public static func results(
-        history: [ClipboardItem],
-        snippetGroups: [SnippetGroup],
-        query: String,
-        mode: ClipboardPickerMode
-    ) -> [ClipboardPickerResult] {
-        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let historyResults: [ClipboardPickerResult]
-
-        switch mode {
-        case .all:
-            historyResults = history
-                .filter { item in matches(normalizedQuery, in: item.searchableText) }
-                .map { .history($0) }
-        case .snippetsOnly:
-            historyResults = []
-        }
-
-        let snippetResults = snippetGroups.flatMap { group in
-            group.snippets.compactMap { snippet -> ClipboardPickerResult? in
-                guard matches(normalizedQuery, in: [group.title, snippet.title, snippet.content].compactMap { $0 }) else {
-                    return nil
-                }
-
-                return .snippet(groupTitle: group.title, snippet: snippet)
-            }
-        }
-
-        return historyResults + snippetResults
-    }
-
-    private static func rootPinnedEntries(_ history: [ClipboardItem]) -> [ClipboardPickerEntry] {
-        history
-            .filter(\.isPinned)
-            .sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
-            .map { ClipboardPickerEntry.history($0) }
-    }
-
-    private static func rootHistoryEntries(_ history: [ClipboardItem]) -> [ClipboardPickerEntry] {
-        history
-            .filter { !$0.isPinned }
-            .prefix(ClipboardConstants.maxVisibleItems)
-            .map { ClipboardPickerEntry.history($0) }
     }
 
     private static func rootSnippetEntries(_ snippetGroups: [SnippetGroup]) -> [ClipboardPickerEntry] {

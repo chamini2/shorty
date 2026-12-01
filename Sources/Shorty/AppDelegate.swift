@@ -546,9 +546,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.clipboardPickerPanel.showsLinkPreviews = self.controller.loadedClipboardSettings.linkPreviewsEnabled
             self.clipboardPickerPanel.show(
                 mode: Self.pickerMode(for: kind),
-                history: self.controller.recentClipboardItems(),
                 snippetGroups: self.controller.currentSnippetGroups(),
                 closesBoxOnSelect: false,
+                onSearch: self.controller.makeClipboardSearchHandler(),
                 onSelect: { [weak palette] result, _ in
                     palette?.insertTextFromPicker(Self.text(for: result))
                 },
@@ -556,11 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     palette?.cancelNestedPicker()
                 },
                 onTogglePin: { [weak self] item in
-                    guard let self else {
-                        return []
-                    }
-                    self.controller.setClipboardItemPinned(!item.isPinned, item: item)
-                    return self.controller.recentClipboardItems()
+                    self?.controller.setClipboardItemPinned(!item.isPinned, item: item)
                 }
             )
         }
@@ -572,7 +568,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 refreshCommandPaletteData(palette)
             } else if let picker = content as? ClipboardPickerPanelController {
                 picker.refresh(
-                    history: controller.recentClipboardItems(),
                     snippetGroups: controller.currentSnippetGroups(),
                     showsLinkPreviews: controller.loadedClipboardSettings.linkPreviewsEnabled
                 )
@@ -582,7 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshCommandPaletteData(_ palette: CommandPalettePanelController) {
         palette.settings = controller.loadedCommandBox
-        palette.history = controller.recentClipboardItems()
+        palette.historyCount = controller.clipboardItemCount()
         palette.keepAwake = controller.isKeepAwakeActive
         palette.applications = applicationIndex.current()
         palette.applicationOpens = recentApps.opens()
@@ -707,8 +702,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clipboardPickerPanel.showsLinkPreviews = controller.loadedClipboardSettings.linkPreviewsEnabled
         clipboardPickerPanel.show(
             mode: Self.pickerMode(for: kind),
-            history: controller.recentClipboardItems(),
             snippetGroups: controller.currentSnippetGroups(),
+            onSearch: controller.makeClipboardSearchHandler(),
             onSelect: { [weak self] result, activationMode in
                 self?.pastePickerResult(
                     result,
@@ -719,11 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.controller.deleteClipboardItem(item)
             },
             onTogglePin: { [weak self] item in
-                guard let self else {
-                    return []
-                }
-                self.controller.setClipboardItemPinned(!item.isPinned, item: item)
-                return self.controller.recentClipboardItems()
+                self?.controller.setClipboardItemPinned(!item.isPinned, item: item)
             }
         )
     }
