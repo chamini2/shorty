@@ -111,7 +111,11 @@ public final class ShortyController {
             numpadAliases = configuration.numpadAliases
             loadedCommandBox = configuration.commandBox
             loadedClipboardSettings = configuration.clipboard
-            clipboardHistoryStore.setMaximumItems(configuration.clipboard.historyLimit)
+            clipboardHistoryStore.setRetention(
+                maxDays: configuration.clipboard.historyDays,
+                maxBytes: configuration.clipboard.historyMaxBytes,
+                maxItems: configuration.clipboard.historyLimit
+            )
             clipboardHistoryStore.setReadsPictures(configuration.clipboard.readsPictures)
             clipboardHistoryStore.readPicturesAlreadyStored()
             commandBoxSettingsHandler?(loadedCommandBox)
@@ -147,8 +151,20 @@ public final class ShortyController {
         windowActivator.listWindows()
     }
 
-    public func recentClipboardItems() -> [ClipboardItem] {
-        clipboardHistoryStore.recentItems()
+    public func clipboardItemCount() -> Int {
+        clipboardHistoryStore.count()
+    }
+
+    public func searchClipboardHistory(
+        query: String,
+        cursor: ClipboardHistoryCursor? = nil,
+        limit: Int = ClipboardConstants.pageSize
+    ) -> ClipboardHistoryPage {
+        clipboardHistoryStore.search(query: query, cursor: cursor, limit: limit)
+    }
+
+    public func makeClipboardSearchHandler() -> @Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage {
+        clipboardHistoryStore.makeSearchHandler()
     }
 
     public func currentSnippetGroups() -> [SnippetGroup] {
@@ -157,14 +173,16 @@ public final class ShortyController {
 
     public func pasteClipboardItem(_ item: ClipboardItem) {
         console.info("Pasting clipboard history item with rich representations.")
-        clipboardHistoryStore.add(item)
-        clipboardPaster.paste(item)
+        let hydrated = clipboardHistoryStore.item(id: item.id) ?? item
+        clipboardHistoryStore.add(hydrated)
+        clipboardPaster.paste(hydrated)
     }
 
     public func pasteClipboardItemAsPlainText(_ item: ClipboardItem) {
         console.info("Pasting clipboard history item as plain text.")
-        clipboardHistoryStore.add(item)
-        clipboardPaster.pasteText(item.plainText)
+        let hydrated = clipboardHistoryStore.item(id: item.id) ?? item
+        clipboardHistoryStore.add(hydrated)
+        clipboardPaster.pasteText(hydrated.plainText)
     }
 
     public func pasteClipboardItemByJoiningTrimmedNonEmptyLines(_ item: ClipboardItem) {
@@ -198,8 +216,9 @@ public final class ShortyController {
 
     public func copyClipboardItem(_ item: ClipboardItem) {
         console.info("Copying clipboard history item without pasting.")
-        clipboardHistoryStore.add(item)
-        clipboardPaster.copyToPasteboard(item)
+        let hydrated = clipboardHistoryStore.item(id: item.id) ?? item
+        clipboardHistoryStore.add(hydrated)
+        clipboardPaster.copyToPasteboard(hydrated)
     }
 
     public func copySnippet(_ snippet: Snippet) {

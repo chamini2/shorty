@@ -51,7 +51,7 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
     var viewPresenter: ((CommandViewKind) -> Bool)?
     var settings: CommandBoxSettings = .default
     /// Only the entry count is shown; the picker does the browsing.
-    var history: [ClipboardItem] = []
+    var historyCount = 0
     var keepAwake = false
     /// The apps installed on the machine, supplied by the app so the scan is
     /// shared and kept between openings.
@@ -376,7 +376,7 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
             entries = CommandCatalog.rootEntries(
                 query: query,
                 settings: settings,
-                history: history,
+                historyCount: historyCount,
                 keepAwake: keepAwake,
                 screenCount: NSScreen.screens.count,
                 applications: applications,
@@ -709,7 +709,7 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
             search: search
         )
         list.settings = settings
-        list.history = history
+        list.historyCount = historyCount
         list.applications = applications
         list.applicationOpens = applicationOpens
         list.actionHandler = actionHandler

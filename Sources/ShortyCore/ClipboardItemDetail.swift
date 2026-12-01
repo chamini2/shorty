@@ -169,7 +169,7 @@ public enum ClipboardItemDetailBuilder {
             return .link
         }
 
-        if item.rtfData != nil || item.rtfdData != nil {
+        if item.isRichText {
             return .richText
         }
 
