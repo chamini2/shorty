@@ -169,19 +169,18 @@ the search box needs for deleting to the start of the line.
   transient markers apps use for text a person never typed. Those copies are
   not read off the pasteboard at all.
 - Records which app a copy came from, by the front window rather than the frontmost app, so an overlay such as a terminal hotkey window is credited correctly.
-- Previews a copied link in the detail pane: the same card a social site
+- Optional link previews in the detail pane: the same card a social site
   unfurls, built from the page's own `og:` tags, with its picture, title and
-  summary. Reading a link means fetching it, so this happens for the
-  link as it is copied, and for the opening stretch of the list when the
-  picker opens, so the card is usually there before it is asked for. Three
-  requests run at a time. Each answer is kept on disk for a week, so a link
-  seen before shows its card at once and never asks the site again. A page
-  with no picture of its own shows the site's icon. A page that says
-  nothing about itself shows no card. Turn it off with:
+  summary. Off by default, because reading a link means fetching it. When
+  enabled, links are fetched as they are copied and for the opening stretch of
+  the list when the picker opens (three requests at a time), and each answer is
+  kept on disk for a week so a link seen before shows its card at once and
+  never asks the site again. A page with no picture of its own shows the site's
+  icon; a page that says nothing about itself shows no card. Turn it on with:
 
   ```yaml
   clipboard:
-    link-previews: false
+    link-previews: true
   ```
 
 - Persists across restarts in `~/Library/Application Support/Shorty/Shorty.sqlite`,
@@ -471,14 +470,14 @@ Shorty --help
 
 ### Menu Bar
 
-The icon is a cup, which fills with coffee and steams while `Keep the Mac
-Awake` is on. If the config fails to load, a warning triangle sits in the
-cup's corner and the top of the menu says what went wrong; clicking that line
-reveals the config. Shorty keeps running whatever loaded before, and the
-warning clears on the next good load.
+The icon is a cup, which fills with coffee and steams while `Caffeinate` is
+on. If the config fails to load, a warning triangle sits in the cup's corner
+and the top of the menu says what went wrong; clicking that line reveals the
+config. Shorty keeps running whatever loaded before, and the warning clears
+on the next good load.
 
-The menu shows status, config path, and loaded shortcuts, plus `Keep the Mac
-Awake`, `Show Windows`, `Reload Config`, `Reveal Config`, `Open Accessibility
+The menu shows status, config path, and loaded shortcuts, plus `Caffeinate`,
+`Show Windows`, `Reload Config`, `Reveal Config`, `Open Accessibility
 Settings`, and `Quit`. Long lines are shortened in the middle so one path
 cannot stretch the menu; hover for the full text.
 

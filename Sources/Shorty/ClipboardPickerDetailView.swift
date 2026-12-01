@@ -38,8 +38,8 @@ final class ClipboardPickerDetailView: NSView {
     /// Clips the preview to the room it is given.
     private var linkBox: NSView?
 
-    /// Set from config: previewing a link means fetching it.
-    var showsLinkPreviews = true
+    /// Set from config: previewing a link means fetching it, so off by default.
+    var showsLinkPreviews = false
     private let sectionTitleLabel = NSTextField(labelWithString: "Information")
     private let rowsStackView = NSStackView()
     private let placeholderLabel = NSTextField(labelWithString: "")

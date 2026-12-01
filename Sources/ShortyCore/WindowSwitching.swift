@@ -441,7 +441,7 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
         isRefreshingShortcutMetadata = true
         lastShortcutMetadataRefresh = Date()
 
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let metadata = Self.fetchShortcutMetadata(
                 requests: requests,
                 needsDocument: needsDocument,
@@ -449,7 +449,7 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
                 needsIdentifier: needsIdentifier
             )
 
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 self?.finishShortcutMetadataRefresh(metadata)
             }
         }

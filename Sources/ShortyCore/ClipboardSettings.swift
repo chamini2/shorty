@@ -19,9 +19,9 @@ public enum ClipboardSettingsError: Error, CustomStringConvertible {
 public struct ClipboardSettings: Equatable, Sendable {
     public static let `default` = ClipboardSettings()
 
-    /// Previewing a link means fetching it, so selecting an entry in history
-    /// reaches the site it points at. Off leaves the picker showing the plain
-    /// URL and touches the network never.
+    /// Previewing a link means fetching it, so enabling this hits the site it
+    /// points at. Off by default, leaving the picker showing the plain URL and
+    /// never touching the network unless opted in.
     public let linkPreviewsEnabled: Bool
 
     /// How many copies are kept. Text entries cost a few hundred bytes each,
@@ -34,7 +34,7 @@ public struct ClipboardSettings: Equatable, Sendable {
     public let readsPictures: Bool
 
     public init(
-        linkPreviewsEnabled: Bool = true,
+        linkPreviewsEnabled: Bool = false,
         historyLimit: Int = ClipboardConstants.maxStoredItems,
         readsPictures: Bool = true
     ) {

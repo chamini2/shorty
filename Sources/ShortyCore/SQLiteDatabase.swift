@@ -153,6 +153,7 @@ public final class SQLiteDatabase {
     /// transaction around writing each item, and each of those writes its
     /// rows in a transaction of its own. SQLite refuses a second `BEGIN`, so
     /// the inner ones become savepoints and only the outermost commits.
+    @discardableResult
     public func transaction<Result>(_ body: () throws -> Result) throws -> Result {
         let name = "shorty_\(depth)"
         try execute(depth == 0 ? "BEGIN IMMEDIATE" : "SAVEPOINT \(name)")

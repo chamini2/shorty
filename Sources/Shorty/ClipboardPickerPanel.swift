@@ -37,7 +37,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     private let footerDivider = NSView()
     private let footer = NSTextField(labelWithString: "")
 
-    var showsLinkPreviews = true {
+    var showsLinkPreviews = false {
         didSet {
             detailView.showsLinkPreviews = showsLinkPreviews
         }

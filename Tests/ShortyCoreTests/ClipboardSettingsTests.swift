@@ -6,12 +6,15 @@ final class ClipboardSettingsTests: XCTestCase {
         try ClipboardSettingsParser.parse(yaml: yaml)
     }
 
-    func testLinkPreviewsAreOnWithoutAClipboardBlock() throws {
-        XCTAssertTrue(ClipboardSettings.default.linkPreviewsEnabled)
+    func testLinkPreviewsAreOffWithoutAClipboardBlock() throws {
+        XCTAssertFalse(ClipboardSettings.default.linkPreviewsEnabled)
         XCTAssertEqual(try settings("shortcuts: {}"), .default)
     }
 
-    func testLinkPreviewsCanBeTurnedOff() throws {
+    func testLinkPreviewsCanBeToggled() throws {
+        XCTAssertTrue(try settings("clipboard:\n  link-previews: true").linkPreviewsEnabled)
+        XCTAssertTrue(try settings("clipboard:\n  link-previews: on").linkPreviewsEnabled)
+        XCTAssertTrue(try settings("clipboard:\n  link-previews: yes").linkPreviewsEnabled)
         XCTAssertFalse(try settings("clipboard:\n  link-previews: false").linkPreviewsEnabled)
         XCTAssertFalse(try settings("clipboard:\n  link-previews: off").linkPreviewsEnabled)
         XCTAssertFalse(try settings("clipboard:\n  link-previews: no").linkPreviewsEnabled)
