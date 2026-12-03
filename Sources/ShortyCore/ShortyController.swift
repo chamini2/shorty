@@ -179,9 +179,18 @@ public final class ShortyController {
         clipboardPaster.paste(hydrated)
     }
 
+    /// A picture goes down as the text read out of it, recorded as a new
+    /// text entry since that is what ends up on the pasteboard.
     public func pasteClipboardItemAsPlainText(_ item: ClipboardItem) {
-        console.info("Pasting clipboard history item as plain text.")
         let hydrated = clipboardHistoryStore.item(id: item.id) ?? item
+        if hydrated.plainText.isEmpty, let ocrText = hydrated.ocrText, !ocrText.isEmpty {
+            console.info("Pasting the text recognised in a clipboard image.")
+            clipboardHistoryStore.addPlainText(ocrText)
+            clipboardPaster.pasteText(ocrText)
+            return
+        }
+
+        console.info("Pasting clipboard history item as plain text.")
         clipboardHistoryStore.add(hydrated)
         clipboardPaster.pasteText(hydrated.plainText)
     }

@@ -369,7 +369,11 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     private func updateFooter() {
         var parts: [String] = []
         if closesBoxOnSelect {
-            parts = ["↩ paste", "⌘↩ copy", "⌥↩ plain", "⇧↩ join", "⌘. pin", "⇧⌘E pad", "⇧⌫ delete"]
+            parts = ["↩ paste", "⌘↩ copy"]
+            if let optionHint = optionReturnHint {
+                parts.append(optionHint)
+            }
+            parts += ["⇧↩ join", "⌘. pin", "⇧⌘E pad", "⇧⌫ delete"]
         } else {
             parts = ["↩ insert"]
         }
@@ -380,6 +384,19 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         parts.append(closesBoxOnSelect ? "esc close" : "esc back")
         footer.stringValue = parts.joined(separator: "    ")
+    }
+
+    /// `⌥↩` pastes text alone: a picture's is what was read out of it, so
+    /// the hint says so, and goes when there is nothing read yet to paste.
+    private var optionReturnHint: String? {
+        guard entries.indices.contains(selectedIndex),
+              case let .history(item) = entries[selectedIndex],
+              item.plainText.isEmpty,
+              item.image != nil else {
+            return "⌥↩ plain"
+        }
+
+        return item.readableText.isEmpty ? nil : "⌥↩ text"
     }
 
     private func configureTable() {
@@ -867,7 +884,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         switch entries[selectedIndex] {
         case let .history(item):
             // A picture with words read out of it has something to work on.
-            text = item.plainText.isEmpty ? (item.ocrText ?? "") : item.plainText
+            text = item.readableText
         case let .snippet(_, snippet):
             text = snippet.content
         default:
@@ -972,6 +989,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func updateDetail() {
+        updateFooter()
         guard entries.indices.contains(selectedIndex) else {
             detailView.update(with: nil)
             return
