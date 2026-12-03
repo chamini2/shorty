@@ -97,7 +97,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public var plainText: String
     /// What Vision read in `image`, once it has. A label and a search key,
-    /// never what gets pasted.
+    /// and what a plain-text paste of the picture puts down.
     public var ocrText: String?
     public var rtfData: Data?
     public var rtfdData: Data?
@@ -117,6 +117,12 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
 
     public var isPinned: Bool {
         pinnedAt != nil
+    }
+
+    /// The words in the item: its own text, else what was read out of its
+    /// picture. Empty when it has neither.
+    public var readableText: String {
+        plainText.isEmpty ? (ocrText ?? "") : plainText
     }
 
     public var isRichText: Bool {
