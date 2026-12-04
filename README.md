@@ -142,12 +142,12 @@ the search box needs for deleting to the start of the line.
 
 ### Clipboard History
 
-- Keeps unpinned history for **30 days** up to **500 MB** total, without duplicates, loaded in pages as you scroll. Set your own retention with:
+- Keeps unpinned history for **30 days** up to **1 GB** total, without duplicates, loaded in pages as you scroll. Set your own retention with:
 
   ```yaml
   clipboard:
     history-days: 30
-    history-max-mb: 500
+    history-max-mb: 1024
     # Optional count cap:
     # history-limit: 10000
   ```
@@ -155,7 +155,7 @@ the search box needs for deleting to the start of the line.
 - Keeps plain text and rich text (RTF, HTML, etc.).
 - Pinned items (`cmd+.`) live in a `Pinned` section just above `History` and are
   never evicted by retention limits.
-- Keeps copied images, up to 10 MB each, beside the history in `ClipboardAssets/`. Pasting writes the image data, not a file path.
+- Keeps copied images, up to 50 MB each, beside the history in `ClipboardAssets/`. Pasting writes the image data, not a file path.
 - Reads the words in a copied picture, so a screenshot of an error or a page of
   code is listed by what it says and found by searching for it. Reading happens
   on-device, after the entry is stored, so copying never waits for it; pictures

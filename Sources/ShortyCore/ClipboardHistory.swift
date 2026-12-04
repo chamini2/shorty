@@ -710,15 +710,15 @@ public struct ClipboardHistoryPage: Equatable, Sendable {
 }
 
 public enum ClipboardConstants {
-    /// Default retention: 30 days or 500 MB total for unpinned history.
+    /// Default retention: 30 days or 1 GB total for unpinned history.
     public static let defaultHistoryDays = 30
-    public static let defaultHistoryMaxBytes = 500 * 1024 * 1024
+    public static let defaultHistoryMaxBytes = 1024 * 1024 * 1024
     public static let pageSize = 50
     public static let maxMenuItemTitleLength = 60
     public static let maxPickerItemTitleLength = 240
     public static let pollInterval: TimeInterval = 0.75
     /// Bigger images are skipped rather than written to the asset store.
-    public static let maxStoredImageBytes = 10 * 1024 * 1024
+    public static let maxStoredImageBytes = 50 * 1024 * 1024
 }
 
 public final class ClipboardHistoryStore {
@@ -815,6 +815,10 @@ public final class ClipboardHistoryStore {
         trim()
     }
 
+    /// Posted on the main thread whenever an entry lands or gains the text
+    /// read out of its picture, so an open list can catch up.
+    public static let didChangeNotification = Notification.Name("ClipboardHistoryStore.didChange")
+
     public func add(_ item: ClipboardItem) {
         guard let history else {
             return
@@ -837,6 +841,7 @@ public final class ClipboardHistoryStore {
         trim()
 
         readPicture(of: savedItem)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
     /// Reads the pictures already in the history that nothing has been read
@@ -888,6 +893,9 @@ public final class ClipboardHistoryStore {
             }
 
             try? history?.setOCRText(text, for: item.id)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+            }
         }
     }
 
