@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let recentApps = RecentAppStore()
     private lazy var commandPalettePanel = CommandPalettePanelController(box: box)
     private let windowSwitcherPanel = WindowSwitcherPanelController()
+    private var pickerRefreshScheduled = false
 
     init(controller: ShortyController) {
         self.controller = controller
@@ -112,6 +113,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.permissionRequestHandler = { [weak self] pane in
             DispatchQueue.main.async {
                 self?.openPermissionSettings(pane)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: ClipboardHistoryStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.schedulePickerRefresh()
             }
         }
 
@@ -572,6 +582,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     showsLinkPreviews: controller.loadedClipboardSettings.linkPreviewsEnabled
                 )
             }
+        }
+    }
+
+    /// Catches an open picker up with copies and read pictures that landed
+    /// after it opened. A burst becomes one reload, so the list does not
+    /// flicker while pictures already stored are being read.
+    private func schedulePickerRefresh() {
+        guard !pickerRefreshScheduled, box.topContent is ClipboardPickerPanelController else {
+            return
+        }
+
+        pickerRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else {
+                return
+            }
+
+            pickerRefreshScheduled = false
+            guard box.topContent is ClipboardPickerPanelController else {
+                return
+            }
+
+            refreshResumedStack([clipboardPickerPanel])
         }
     }
 
