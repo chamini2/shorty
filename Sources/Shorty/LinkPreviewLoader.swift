@@ -6,10 +6,10 @@ import ShortyCore
 ///
 /// This is the card the social sites unfurl: the page's own `og:` tags, read
 /// straight from its HTML. Fetching happens for the entry you select and
-/// nowhere else, and each answer is kept for the life of the session, so
-/// moving up and down the list does not hit a site again. Failures are
-/// remembered too: a link that cannot be read should not be retried on every
-/// keypress.
+/// nowhere else, only for links `LinkPreviewPolicy` allows, and without
+/// cookies, so the site sees a stranger. Each answer is kept, so moving up
+/// and down the list does not hit a site again. Failures are remembered too:
+/// a link that cannot be read should not be retried on every keypress.
 @MainActor
 final class LinkPreviewLoader {
     enum Result {
@@ -20,8 +20,6 @@ final class LinkPreviewLoader {
     private var cache: [URL: Result] = [:]
     private var tasks: [URL: Task<Void, Never>] = [:]
     private var waiting: [URL: [(Result) -> Void]] = [:]
-    /// Links to read when there is room, newest first.
-    private var queued: [URL] = []
     private let store: LinkCardStore
 
     init(store: LinkCardStore = LinkCardStore()) {
@@ -50,6 +48,11 @@ final class LinkPreviewLoader {
 
     /// Calls back on the main actor, once, for every caller that asked.
     func load(_ url: URL, completion: @escaping (Result) -> Void) {
+        guard LinkPreviewPolicy.allows(url) else {
+            completion(.unavailable)
+            return
+        }
+
         if let known = cached(for: url) {
             completion(known)
             return
@@ -72,42 +75,6 @@ final class LinkPreviewLoader {
         }
     }
 
-    /// Reads links nobody has asked for yet, because the answers outlive the
-    /// session now: by the time an entry is selected its card is usually
-    /// already here, and a card read once is read for the week.
-    ///
-    /// A few at a time, in the order the list shows them, so opening the
-    /// picker on a long history does not fire off a hundred requests.
-    func prefetch(_ urls: [URL]) {
-        let wanted = urls.filter { cached(for: $0) == nil && tasks[$0] == nil }
-
-        for url in wanted where !queued.contains(url) {
-            queued.append(url)
-        }
-
-        startQueued()
-    }
-
-    private func startQueued() {
-        while tasks.count < Self.maximumConcurrentFetches, !queued.isEmpty {
-            let url = queued.removeFirst()
-
-            guard cached(for: url) == nil, tasks[url] == nil else {
-                continue
-            }
-
-            tasks[url] = Task { [weak self] in
-                let fetched = await Self.fetch(url)
-
-                guard let self else {
-                    return
-                }
-
-                self.finish(url, with: fetched)
-            }
-        }
-    }
-
     private func finish(_ url: URL, with fetched: FetchedCard?) {
         tasks[url] = nil
 
@@ -124,14 +91,12 @@ final class LinkPreviewLoader {
         cache[url] = result
         let handlers = waiting.removeValue(forKey: url) ?? []
         handlers.forEach { $0(result) }
-        startQueued()
     }
 
     func cancelAll() {
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         waiting.removeAll()
-        queued.removeAll()
     }
 
     /// Carried back to the main actor: bytes and a card, never a drawn image.
@@ -153,7 +118,7 @@ final class LinkPreviewLoader {
 
         // The page's own picture when it has one, its icon when it does not:
         // a card with a site's mark still reads better than a bare address.
-        guard let pictureURL = card.pictureURL else {
+        guard let pictureURL = card.pictureURL, LinkPreviewPolicy.allows(pictureURL) else {
             return FetchedCard(card: card, imageData: nil)
         }
 
@@ -182,7 +147,7 @@ final class LinkPreviewLoader {
     }
 
     private static func bytes(for request: URLRequest, limit: Int) async -> Data? {
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else {
+        guard let (data, response) = try? await LinkPreviewSession.shared.data(for: request) else {
             return nil
         }
 
@@ -201,9 +166,6 @@ final class LinkPreviewLoader {
         return request
     }
 
-    /// Enough to keep a list moving, few enough to be a polite guest on
-    /// someone else's server.
-    private static let maximumConcurrentFetches = 3
     private static let timeout: TimeInterval = 6
     /// Enough for any `<head>` worth reading.
     private static let headByteLimit = 256 * 1024
@@ -212,4 +174,36 @@ final class LinkPreviewLoader {
     Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
     (KHTML, like Gecko) Version/17.0 Safari/605.1.15
     """
+}
+
+/// Previews fetch as nobody in particular: no cookies sent or kept, no
+/// stored credentials, no cache, so a preview cannot act as you on a site
+/// you are signed in to. Redirects are held to the same policy as the link,
+/// so a public address cannot bounce the fetch onto this machine or the LAN.
+private enum LinkPreviewSession {
+    static let shared: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
+    }()
+
+    private final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            guard let url = request.url, LinkPreviewPolicy.allows(url) else {
+                return nil
+            }
+
+            return request
+        }
+    }
 }

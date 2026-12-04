@@ -177,11 +177,17 @@ the search box needs for deleting to the start of the line.
 - Optional link previews in the detail pane: the same card a social site
   unfurls, built from the page's own `og:` tags, with its picture, title and
   summary. Off by default, because reading a link means fetching it. When
-  enabled, links are fetched as they are copied and for the opening stretch of
-  the list when the picker opens (three requests at a time), and each answer is
-  kept on disk for a week so a link seen before shows its card at once and
-  never asks the site again. A page with no picture of its own shows the site's
-  icon; a page that says nothing about itself shows no card. Turn it on with:
+  enabled, a link is fetched only once you select it and rest on it, never
+  ahead of time, and each answer is kept on disk for a week so a link seen
+  before shows its card at once and never asks the site again. Fetches carry
+  no cookies or saved logins, and are skipped for anything but public
+  `http`/`https` addresses: nothing on this Mac or the local network
+  (`localhost`, private IPs, `.local`, single-word hosts), including through a
+  redirect, and nothing that looks like it carries a secret, such as a
+  `token`, `code` or `signature` in the query or a `reset`, `verify`,
+  `confirm`, `magic` or `login` step in the path. A page with no picture of
+  its own shows the site's icon; a page that says nothing about itself shows
+  no card. Turn it on with:
 
   ```yaml
   clipboard:
