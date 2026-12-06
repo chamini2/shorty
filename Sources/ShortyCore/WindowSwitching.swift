@@ -42,7 +42,7 @@ public struct WindowSwitcherSnapshot {
     }
 }
 
-public final class SwitchableWindow {
+public final class SwitchableWindow: @unchecked Sendable {
     public let id: String
     public let pid: pid_t
     public let bundleID: String?
@@ -93,6 +93,24 @@ private struct WindowMetadataRefreshRequest: @unchecked Sendable {
     let window: AXUIElement
 }
 
+private struct IndexedApplication: Sendable {
+    let pid: pid_t
+    let bundleID: String?
+    let name: String
+    let executablePath: String?
+}
+
+private struct IndexedWindow: @unchecked Sendable {
+    let element: AXUIElement
+    let title: String?
+}
+
+private struct ApplicationWindows: Sendable {
+    let app: IndexedApplication
+    // A failed AX request leaves the last known windows usable.
+    let windows: [IndexedWindow]?
+}
+
 private struct SwitchableWindowRecord {
     let id: String
     let pid: pid_t
@@ -127,9 +145,14 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
     private var mruWindowIDs: [String] = []
     private var loadedShortcuts: [LoadedShortcut] = []
     private var exactMetadataByWindowID: [String: WindowShortcutMetadata] = [:]
+    private var metadataRevision: UInt64 = 0
     private var lastShortcutMetadataRefresh = Date.distantPast
     private var isRefreshingShortcutMetadata = false
-    private var iconWarmupPIDs = Set<pid_t>()
+    private let refreshQueue = DispatchQueue(label: "dev.shorty.switcher.index", qos: .userInitiated)
+    private var generation: UInt64 = 0
+    private var focusRevision: UInt64 = 0
+    private var isRefreshing = false
+    private var needsRefresh = false
     private var nextWindowID: UInt64 = 1
     /// Window news arrives rather than being asked for; see `WindowObservers`.
     private var observers: WindowObservers?
@@ -137,12 +160,13 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
     /// focus change and a destroyed element in the same breath.
     private var pendingRefresh: DispatchWorkItem?
 
+    var didRefresh: (() -> Void)?
+
     public init() {}
 
     public func start() {
         stop()
-        refreshFast()
-        sampleFocusedWindow()
+        refreshInBackground()
 
         // The observers and their callbacks live on the main run loop, which
         // is where the index is driven from.
@@ -156,6 +180,9 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
     }
 
     public func stop() {
+        generation &+= 1
+        needsRefresh = false
+        isRefreshing = false
         pendingRefresh?.cancel()
         pendingRefresh = nil
 
@@ -163,7 +190,9 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
             observers?.stop()
             observers = nil
         }
+        metadataRevision &+= 1
         isRefreshingShortcutMetadata = false
+        lastShortcutMetadataRefresh = .distantPast
     }
 
     /// Accessibility reports a change the instant it happens, which is often
@@ -180,8 +209,7 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
             }
 
             pendingRefresh = nil
-            refreshFast()
-            sampleFocusedWindow()
+            refreshInBackground()
         }
 
         pendingRefresh = work
@@ -191,22 +219,30 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
     private static let refreshDelay: TimeInterval = 0.05
 
     public func replaceShortcuts(_ shortcuts: [LoadedShortcut]) {
+        metadataRevision &+= 1
+        isRefreshingShortcutMetadata = false
         loadedShortcuts = shortcuts
         lastShortcutMetadataRefresh = Date.distantPast
         relabelCachedWindows()
     }
 
-    public func allWindowsInMRUOrder() -> [SwitchableWindow] {
-        refreshFast()
-        sampleFocusedWindow()
-        scheduleShortcutMetadataRefreshIfNeeded()
-        return ordered(cachedWindows)
+    public func allWindowsInMRUOrder(refresh: Bool = true) -> [SwitchableWindow] {
+        if refresh {
+            scheduleRefresh()
+        }
+        var windows = ordered(cachedWindows)
+        if let pid = frontmostApplicationPID(),
+           let first = windows.firstIndex(where: { $0.pid == pid }), first > 0 {
+            let frontmost = windows.remove(at: first)
+            windows.insert(frontmost, at: 0)
+        }
+        return windows
     }
 
-    public func windowsForFrontmostApplicationInMRUOrder() -> [SwitchableWindow] {
-        refreshFast()
-        sampleFocusedWindow()
-        scheduleShortcutMetadataRefreshIfNeeded()
+    public func windowsForFrontmostApplicationInMRUOrder(refresh: Bool = true) -> [SwitchableWindow] {
+        if refresh {
+            scheduleRefresh()
+        }
 
         guard let pid = frontmostApplicationPID() else {
             return []
@@ -228,59 +264,159 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
     }
 
     public func markFocused(_ window: SwitchableWindow) {
+        focusRevision &+= 1
         promote(windowID: window.id)
     }
 
-    private func refreshFastIfEmpty() {
-        guard cachedWindows.isEmpty else {
+    private func refreshInBackground() {
+        guard !isRefreshing else {
+            needsRefresh = true
             return
         }
 
-        refreshFast()
+        isRefreshing = true
+        let generation = generation
+        let focusRevision = focusRevision
+        let frontmostPID = frontmostApplicationPID()
+        let ownPID = ownPID
+        refreshQueue.async { [weak self] in
+            let start = DispatchTime.now().uptimeNanoseconds
+            let applications = NSWorkspace.shared.runningApplications.filter {
+                !$0.isTerminated && $0.activationPolicy != .prohibited && $0.processIdentifier != ownPID
+            }
+            let focused = frontmostPID.flatMap(Self.readFocusedWindow)
+            let snapshot = applications.map(Self.readWindows)
+            WindowSwitcherMetrics.record("index AX refresh", since: start, details: "apps=\(applications.count)")
+
+            DispatchQueue.main.async {
+                guard let self, self.generation == generation else {
+                    return
+                }
+
+                self.apply(snapshot)
+                if self.focusRevision == focusRevision, frontmostPID == self.frontmostApplicationPID(),
+                   let focused, let match = self.cachedWindows.first(where: { CFEqual($0.axWindow, focused.element) })
+                    ?? self.cachedWindows.first(where: { $0.pid == frontmostPID && $0.title == focused.title }) {
+                    self.promote(windowID: match.id)
+                }
+
+                self.isRefreshing = false
+                self.didRefresh?()
+                self.scheduleShortcutMetadataRefreshIfNeeded()
+                if self.needsRefresh {
+                    self.needsRefresh = false
+                    self.scheduleRefresh()
+                }
+            }
+        }
     }
 
-    private func refreshFast() {
-        let windows = fastWindowSnapshot()
-        cachedWindows = windows
+    private static func readFocusedWindow(pid: pid_t) -> IndexedWindow? {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &value)
+        defer {
+            WindowSwitcherMetrics.record("focused window AX", since: start, details: "pid=\(pid) status=\(status.rawValue)")
+        }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.15)
+        return IndexedWindow(element: window, title: textAttribute(kAXTitleAttribute as CFString, on: window))
+    }
 
-        let liveIDs = Set(windows.map(\.id))
+    private static func readWindows(for app: NSRunningApplication) -> ApplicationWindows {
+        let application = IndexedApplication(
+            pid: app.processIdentifier,
+            bundleID: app.bundleIdentifier,
+            name: app.localizedName ?? "<unknown>",
+            executablePath: app.executableURL?.path
+        )
+        let start = DispatchTime.now().uptimeNanoseconds
+        let element = AXUIElementCreateApplication(application.pid)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+        var windows: [IndexedWindow]?
+        var titleTimedOut = false
+        defer {
+            WindowSwitcherMetrics.record(
+                "app window AX scan", since: start,
+                details: "app=\(application.bundleID ?? application.name) pid=\(application.pid) windows=\(windows?.count ?? 0) status=\(status.rawValue) titleTimedOut=\(titleTimedOut)"
+            )
+        }
+        if status == .attributeUnsupported || status == .noValue {
+            windows = []
+            return ApplicationWindows(app: application, windows: windows)
+        }
+        guard status == .success, let elements = value as? [AXUIElement] else {
+            return ApplicationWindows(app: application, windows: nil)
+        }
+
+        windows = elements.map { window in
+            AXUIElementSetMessagingTimeout(window, 0.15)
+            var value: CFTypeRef?
+            if !titleTimedOut {
+                titleTimedOut = AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &value) == .cannotComplete
+            }
+            return IndexedWindow(element: window, title: value as? String)
+        }
+        return ApplicationWindows(app: application, windows: windows)
+    }
+
+    private func apply(_ snapshot: [ApplicationWindows]) {
+        let start = DispatchTime.now().uptimeNanoseconds
+        var records: [SwitchableWindowRecord] = []
+        let previousByPID = Dictionary(grouping: cachedWindows, by: \.pid)
+        for entry in snapshot {
+            let app = entry.app
+            let previous = previousByPID[app.pid, default: []]
+            let windows = entry.windows ?? previous.map { IndexedWindow(element: $0.axWindow, title: $0.title) }
+            var previousByElement: [AXUIElement: SwitchableWindow] = [:]
+            for window in previous {
+                previousByElement[window.axWindow] = window
+            }
+            for window in windows {
+                let previousWindow = previousByElement.removeValue(forKey: window.element)
+                let title = window.title ?? previousWindow?.title ?? ""
+                guard app.bundleID != "com.apple.finder" || !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    continue
+                }
+
+                let id: String
+                if let previousWindow {
+                    id = previousWindow.id
+                } else {
+                    id = "window:\(app.pid):\(nextWindowID)"
+                    nextWindowID += 1
+                }
+                let metadata = exactMetadataByWindowID[id]
+                records.append(SwitchableWindowRecord(
+                    id: id,
+                    pid: app.pid,
+                    bundleID: app.bundleID,
+                    appName: app.name,
+                    executablePath: app.executablePath,
+                    title: title,
+                    document: metadata?.document,
+                    url: metadata?.url,
+                    identifier: metadata?.identifier,
+                    axWindow: window.element
+                ))
+            }
+        }
+
+        let labels = WindowShortcutLabelMatcher.shortcutNames(for: records.map(\.shortcutCandidate), shortcuts: loadedShortcuts)
+        cachedWindows = records.map { makeSwitchableWindow(from: $0, shortcutName: labels[$0.id]) }
+        let liveIDs = Set(cachedWindows.map(\.id))
         mruWindowIDs.removeAll { !liveIDs.contains($0) }
         exactMetadataByWindowID = exactMetadataByWindowID.filter { liveIDs.contains($0.key) }
-
-        for window in windows where !mruWindowIDs.contains(window.id) {
-            mruWindowIDs.append(window.id)
-        }
-    }
-
-    private func sampleFocusedWindow() {
-        guard let app = NSWorkspace.shared.frontmostApplication else {
-            return
-        }
-
-        guard app.processIdentifier != ownPID, !app.isTerminated, app.activationPolicy != .prohibited else {
-            return
-        }
-
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value) == .success,
-              let value else {
-            return
-        }
-
-        let focusedWindow = value as! AXUIElement
-
-        if let matchingWindow = cachedWindows.first(where: { CFEqual($0.axWindow, focusedWindow) }) {
-            promote(windowID: matchingWindow.id)
-            return
-        }
-
-        let title = Self.textAttribute(kAXTitleAttribute as CFString, on: focusedWindow) ?? ""
-        guard let matchingWindow = cachedWindows.first(where: { $0.pid == app.processIdentifier && $0.title == title }) else {
-            return
-        }
-
-        promote(windowID: matchingWindow.id)
+        let knownIDs = Set(mruWindowIDs)
+        mruWindowIDs.append(contentsOf: cachedWindows.lazy.map(\.id).filter { !knownIDs.contains($0) })
+        WindowSwitcherMetrics.record("publish window index", since: start, details: "windows=\(cachedWindows.count)")
     }
 
     private func promote(windowID: String) {
@@ -306,60 +442,6 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
         }
 
         return orderedWindows
-    }
-
-    private func fastWindowSnapshot() -> [SwitchableWindow] {
-        let applications = NSWorkspace.shared.runningApplications.filter {
-            !$0.isTerminated &&
-            $0.activationPolicy != .prohibited &&
-            $0.processIdentifier != ownPID
-        }
-
-        var windows: [SwitchableWindow] = []
-        var candidates: [WindowShortcutCandidate] = []
-        var records: [SwitchableWindowRecord] = []
-        var claimedPreviousWindowIDs = Set<String>()
-
-        for app in applications {
-            warmIconCache(for: app)
-
-            let appElement = AXUIElementCreateApplication(app.processIdentifier)
-            for window in axWindows(for: appElement) {
-                let title = Self.textAttribute(kAXTitleAttribute as CFString, on: window) ?? ""
-                guard !Self.isFinderDesktopWindow(app: app, title: title) else {
-                    continue
-                }
-
-                let id = stableWindowID(
-                    for: window,
-                    pid: app.processIdentifier,
-                    claimedPreviousWindowIDs: &claimedPreviousWindowIDs
-                )
-                let metadata = exactMetadataByWindowID[id]
-                let record = SwitchableWindowRecord(
-                    id: id,
-                    pid: app.processIdentifier,
-                    bundleID: app.bundleIdentifier,
-                    appName: app.localizedName ?? "<unknown>",
-                    executablePath: app.executableURL?.path,
-                    title: title,
-                    document: metadata?.document,
-                    url: metadata?.url,
-                    identifier: metadata?.identifier,
-                    axWindow: window
-                )
-                records.append(record)
-                candidates.append(record.shortcutCandidate)
-            }
-        }
-
-        let labels = WindowShortcutLabelMatcher.shortcutNames(for: candidates, shortcuts: loadedShortcuts)
-
-        for record in records {
-            windows.append(makeSwitchableWindow(from: record, shortcutName: labels[record.id]))
-        }
-
-        return windows
     }
 
     private func relabelCachedWindows() {
@@ -438,6 +520,7 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
         let needsURL = loadedShortcuts.contains { $0.matcher.urlRegex != nil }
         let needsIdentifier = loadedShortcuts.contains { $0.matcher.identifierRegex != nil }
 
+        let revision = metadataRevision
         isRefreshingShortcutMetadata = true
         lastShortcutMetadataRefresh = Date()
 
@@ -450,7 +533,10 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
             )
 
             DispatchQueue.main.async {
-                self?.finishShortcutMetadataRefresh(metadata)
+                guard let self, self.metadataRevision == revision else {
+                    return
+                }
+                self.finishShortcutMetadataRefresh(metadata)
             }
         }
     }
@@ -485,33 +571,6 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
         relabelCachedWindows()
     }
 
-    private func warmIconCache(for app: NSRunningApplication) {
-        guard iconWarmupPIDs.insert(app.processIdentifier).inserted else {
-            return
-        }
-
-        _ = app.icon
-    }
-
-    private func axWindows(for appElement: AXUIElement) -> [AXUIElement] {
-        var value: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
-
-        guard status == .success else {
-            return []
-        }
-
-        if let windows = value as? [AXUIElement] {
-            return windows
-        }
-
-        if let array = value as? [Any] {
-            return array.compactMap { $0 as! AXUIElement? }
-        }
-
-        return []
-    }
-
     private static func textAttribute(_ attribute: CFString, on element: AXUIElement) -> String? {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute, &value)
@@ -531,29 +590,7 @@ public final class WindowSwitchingIndex: @unchecked Sendable {
         return nil
     }
 
-    private func stableWindowID(
-        for window: AXUIElement,
-        pid: pid_t,
-        claimedPreviousWindowIDs: inout Set<String>
-    ) -> String {
-        if let previousWindow = cachedWindows.first(where: { cachedWindow in
-            cachedWindow.pid == pid &&
-                !claimedPreviousWindowIDs.contains(cachedWindow.id) &&
-                CFEqual(cachedWindow.axWindow, window)
-        }) {
-            claimedPreviousWindowIDs.insert(previousWindow.id)
-            return previousWindow.id
-        }
 
-        let id = "window:\(pid):\(nextWindowID)"
-        nextWindowID += 1
-        return id
-    }
-
-    private static func isFinderDesktopWindow(app: NSRunningApplication, title: String) -> Bool {
-        app.bundleIdentifier == "com.apple.finder" &&
-            title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }
 
 public final class WindowSwitcherSessionState {
@@ -596,6 +633,7 @@ public final class WindowSwitcherEventTap {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var isSwitching = false
+    private var generation: UInt64 = 0
     /// Modifiers of the key that opened the switcher; releasing them commits.
     private var holdFlags: CGEventFlags = []
 
@@ -645,6 +683,7 @@ public final class WindowSwitcherEventTap {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
 
+        generation &+= 1
         runLoopSource = nil
         eventTap = nil
         isSwitching = false
@@ -661,6 +700,10 @@ public final class WindowSwitcherEventTap {
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if isSwitching {
+                isSwitching = false
+                enqueue(.cancel, event: event)
+            }
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
@@ -671,7 +714,7 @@ public final class WindowSwitcherEventTap {
         if type == .flagsChanged {
             if isSwitching, !holdFlags.isEmpty, !event.flags.contains(holdFlags) {
                 isSwitching = false
-                handler(.commandReleased)
+                enqueue(.commandReleased, event: event)
                 return nil
             }
 
@@ -687,23 +730,38 @@ public final class WindowSwitcherEventTap {
 
         if isSwitching && keyCode == UInt32(kVK_Escape) {
             isSwitching = false
-            handler(.cancel)
+            enqueue(.cancel, event: event)
             return nil
         }
 
         if let hotKey = allWindowsHotKey, matches(hotKey, keyCode: keyCode, flags: flags) {
             startSwitching(with: hotKey)
-            handler(reverseRequested(hotKey, flags: flags) ? .reverseActiveWindowSwitcher : .advanceAllWindows)
+            enqueue(reverseRequested(hotKey, flags: flags) ? .reverseActiveWindowSwitcher : .advanceAllWindows, event: event)
             return nil
         }
 
         if let hotKey = currentApplicationHotKey, matches(hotKey, keyCode: keyCode, flags: flags) {
             startSwitching(with: hotKey)
-            handler(reverseRequested(hotKey, flags: flags) ? .reverseCurrentApplication : .advanceCurrentApplication)
+            enqueue(reverseRequested(hotKey, flags: flags) ? .reverseCurrentApplication : .advanceCurrentApplication, event: event)
             return nil
         }
 
         return Unmanaged.passUnretained(event)
+    }
+
+    private func enqueue(_ switcherEvent: WindowSwitcherEvent, event: CGEvent) {
+        let generation = generation
+        let timestamp = event.timestamp
+        DispatchQueue.main.async(execute: DispatchWorkItem { [weak self] in
+            guard let self, self.generation == generation else {
+                return
+            }
+
+            if timestamp > 0, timestamp <= DispatchTime.now().uptimeNanoseconds {
+                WindowSwitcherMetrics.record("input delivery", since: timestamp, details: "event=\(switcherEvent)")
+            }
+            self.handler(switcherEvent)
+        })
     }
 
     private func startSwitching(with hotKey: KeyCombo) {

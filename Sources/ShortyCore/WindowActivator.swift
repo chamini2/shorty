@@ -1,6 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import Foundation
+import os
 
 public struct ActivationResult {
     public let succeeded: Bool
@@ -26,6 +27,8 @@ public struct WindowDescriptor {
 
 public final class WindowActivator {
     private let console: Console
+    private let switcherActivationQueue = DispatchQueue(label: "dev.shorty.switcher.activation", qos: .userInitiated)
+    private let switcherActivationRevision = OSAllocatedUnfairLock(initialState: UInt64(0))
     private var cachedTargetsByShortcutID: [String: CachedWindowTarget] = [:]
 
     public init(console: Console) {
@@ -152,6 +155,52 @@ public final class WindowActivator {
                     minimized: window.minimized
                 )
             }
+    }
+
+    func activateFromSwitcher(_ window: SwitchableWindow) {
+        let queue = switcherActivationQueue
+        let revision = switcherActivationRevision
+        let request = revision.withLock { value in
+            value &+= 1
+            return value
+        }
+        let queuedAt = DispatchTime.now().uptimeNanoseconds
+        queue.async {
+            guard revision.withLock({ $0 == request }),
+                  let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated else {
+                return
+            }
+
+            let details = "app=\(window.bundleID ?? window.appName) pid=\(window.pid)"
+            WindowSwitcherMetrics.record("activation queue delay", since: queuedAt, details: details)
+            let start = DispatchTime.now().uptimeNanoseconds
+            if app.isHidden {
+                app.unhide()
+            }
+            let unminimized = Self.setBoolAttribute(false, attribute: kAXMinimizedAttribute as CFString, on: window.axWindow)
+            guard revision.withLock({ $0 == request }) else {
+                return
+            }
+
+            let activated = app.activate(options: [.activateIgnoringOtherApps])
+            let raised = Self.focus(window.axWindow, stopOnTimeout: true)
+            WindowSwitcherMetrics.record(
+                "window activation", since: start,
+                details: "\(details) activated=\(activated) unminimize=\(unminimized.rawValue) raise=\(raised.rawValue)"
+            )
+
+            // A Space change can settle after activate returns. Skip a stale
+            // retry if another switcher selection superseded this activation.
+            queue.asyncAfter(deadline: .now() + 0.08) {
+                guard revision.withLock({ $0 == request }), app.isActive else {
+                    return
+                }
+                let start = DispatchTime.now().uptimeNanoseconds
+                Self.setBoolAttribute(false, attribute: kAXMinimizedAttribute as CFString, on: window.axWindow)
+                let raised = Self.focus(window.axWindow, stopOnTimeout: true)
+                WindowSwitcherMetrics.record("window activation retry", since: start, details: "\(details) raise=\(raised.rawValue)")
+            }
+        }
     }
 
     @discardableResult
@@ -363,10 +412,20 @@ public final class WindowActivator {
         return []
     }
 
-    private static func focus(_ window: AXUIElement) {
-        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        _ = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    @discardableResult
+    private static func focus(_ window: AXUIElement, stopOnTimeout: Bool = false) -> AXError {
+        let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        if stopOnTimeout, raised == .cannotComplete {
+            return raised
+        }
+
+        let main = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        if stopOnTimeout, main == .cannotComplete {
+            return main
+        }
+
+        let focused = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return stopOnTimeout && focused == .cannotComplete ? focused : raised
     }
 
     private func activateResolvedWindow(_ target: MatchedWindow, for shortcut: LoadedShortcut) -> ActivationResult {
@@ -470,9 +529,10 @@ public final class WindowActivator {
         return size
     }
 
-    private static func setBoolAttribute(_ value: Bool, attribute: CFString, on element: AXUIElement) {
+    @discardableResult
+    private static func setBoolAttribute(_ value: Bool, attribute: CFString, on element: AXUIElement) -> AXError {
         let boolValue: CFBoolean = value ? kCFBooleanTrue : kCFBooleanFalse
-        _ = AXUIElementSetAttributeValue(element, attribute, boolValue)
+        return AXUIElementSetAttributeValue(element, attribute, boolValue)
     }
 }
 
