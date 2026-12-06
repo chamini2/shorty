@@ -17,6 +17,8 @@ final class WindowObservers {
 
     private let handler: Handler
     private let ownPID = ProcessInfo.processInfo.processIdentifier
+    private let registrationQueue = DispatchQueue(label: "dev.shorty.switcher.observers", qos: .utility)
+    private var pendingRegistrations: [pid_t: UUID] = [:]
     private var observers: [pid_t: AXObserver] = [:]
     private var workspaceTokens: [NSObjectProtocol] = []
 
@@ -58,6 +60,7 @@ final class WindowObservers {
     }
 
     func stop() {
+        pendingRegistrations.removeAll()
         observers.keys.forEach(detach)
         workspaceTokens.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceTokens = []
@@ -66,11 +69,42 @@ final class WindowObservers {
     private func attach(_ application: NSRunningApplication) {
         let pid = application.processIdentifier
 
-        guard observers[pid] == nil,
+        guard observers[pid] == nil, pendingRegistrations[pid] == nil,
               pid != ownPID,
               application.activationPolicy == .regular,
               !application.isTerminated else {
             return
+        }
+
+        let registration = UUID()
+        pendingRegistrations[pid] = registration
+        registrationQueue.async {
+            let observer = self.makeObserver(pid: pid)
+            DispatchQueue.main.async {
+                guard self.pendingRegistrations[pid] == registration else {
+                    return
+                }
+
+                self.pendingRegistrations[pid] = nil
+                guard let observer else {
+                    return
+                }
+
+                CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer.value), .commonModes)
+                self.observers[pid] = observer.value
+                self.handler()
+            }
+        }
+    }
+
+    private struct RegisteredObserver: @unchecked Sendable {
+        let value: AXObserver
+    }
+
+    private nonisolated func makeObserver(pid: pid_t) -> RegisteredObserver? {
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer {
+            WindowSwitcherMetrics.record("AX observer registration", since: start, details: "pid=\(pid)")
         }
 
         var observer: AXObserver?
@@ -79,26 +113,27 @@ final class WindowObservers {
                 return
             }
 
-            Unmanaged<WindowObservers>.fromOpaque(context).takeUnretainedValue().handler()
+            let owner = Unmanaged<WindowObservers>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated {
+                owner.handler()
+            }
         }
 
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {
-            return
+            return nil
         }
 
         let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, 0.15)
         let context = Unmanaged.passUnretained(self).toOpaque()
 
         for name in Self.notifications {
-            AXObserverAddNotification(observer, element, name as CFString, context)
+            if AXObserverAddNotification(observer, element, name as CFString, context) == .cannotComplete {
+                break
+            }
         }
 
-        CFRunLoopAddSource(
-            CFRunLoopGetMain(),
-            AXObserverGetRunLoopSource(observer),
-            .commonModes
-        )
-        observers[pid] = observer
+        return RegisteredObserver(value: observer)
     }
 
     private func detach(_ application: NSRunningApplication) {
@@ -106,6 +141,7 @@ final class WindowObservers {
     }
 
     private func detach(_ pid: pid_t) {
+        pendingRegistrations[pid] = nil
         guard let observer = observers.removeValue(forKey: pid) else {
             return
         }
@@ -121,7 +157,7 @@ final class WindowObservers {
     /// there are. Destruction is reported for every element rather than only
     /// for windows, so it is the noisy one, and the index treats all three as
     /// the same news: look again.
-    private static let notifications = [
+    private nonisolated static let notifications = [
         kAXFocusedWindowChangedNotification,
         kAXWindowCreatedNotification,
         kAXUIElementDestroyedNotification,

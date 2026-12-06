@@ -44,6 +44,7 @@ public final class ShortyController {
         self?.handleWindowSwitcherEvent(event)
     }
     private var configWatcher: ConfigWatcher?
+    private var pendingWindowSwitcherDirections: [WindowSwitcherDirection] = []
     private var activeWindowSwitcherMode: WindowSwitcherMode?
     private var activeWindowSwitcherWindows: [SwitchableWindow] = []
     private var activeWindowSwitcherSelection: WindowSwitcherSessionState?
@@ -286,6 +287,14 @@ public final class ShortyController {
             return
         }
 
+        cancelWindowSwitcher()
+        windowSwitchingIndex.didRefresh = { [weak self] in
+            guard let self, let mode = self.activeWindowSwitcherMode,
+                  let direction = self.pendingWindowSwitcherDirections.first else {
+                return
+            }
+            self.startWindowSwitcher(mode: mode, initialDirection: direction, refresh: false)
+        }
         windowSwitchingIndex.start()
         startWindowSwitcherEventTap()
     }
@@ -366,54 +375,66 @@ public final class ShortyController {
     }
 
     private func advanceWindowSwitcher(mode: WindowSwitcherMode, direction: WindowSwitcherDirection) {
-        if activeWindowSwitcherMode != mode || activeWindowSwitcherSelection == nil {
+        if activeWindowSwitcherMode != mode {
+            pendingWindowSwitcherDirections = [direction]
             startWindowSwitcher(mode: mode, initialDirection: direction)
             return
         }
 
-        activeWindowSwitcherSelection?.advance(direction)
-        publishWindowSwitcherUpdate(.update)
-    }
-
-    private func startWindowSwitcher(mode: WindowSwitcherMode, initialDirection: WindowSwitcherDirection) {
-        let windows: [SwitchableWindow]
-
-        switch mode {
-        case .allWindows:
-            windows = windowSwitchingIndex.allWindowsInMRUOrder()
-        case .currentApplication:
-            windows = windowSwitchingIndex.windowsForFrontmostApplicationInMRUOrder()
-        }
-
-        guard !windows.isEmpty else {
-            cancelWindowSwitcher()
+        guard let selection = activeWindowSwitcherSelection else {
+            pendingWindowSwitcherDirections.append(direction)
             return
         }
 
+        selection.advance(direction)
+        publishWindowSwitcherUpdate(.update)
+    }
+
+    private func startWindowSwitcher(
+        mode: WindowSwitcherMode,
+        initialDirection: WindowSwitcherDirection,
+        refresh: Bool = true
+    ) {
+        let windows: [SwitchableWindow]
         activeWindowSwitcherMode = mode
+
+        switch mode {
+        case .allWindows:
+            windows = windowSwitchingIndex.allWindowsInMRUOrder(refresh: refresh)
+        case .currentApplication:
+            windows = windowSwitchingIndex.windowsForFrontmostApplicationInMRUOrder(refresh: refresh)
+        }
+
+        guard !windows.isEmpty else {
+            activeWindowSwitcherWindows = []
+            activeWindowSwitcherSelection = nil
+            windowSwitcherHandler?(.hide)
+            return
+        }
+
         activeWindowSwitcherWindows = windows
         activeWindowSwitcherSelection = WindowSwitcherSessionState(
             candidateCount: windows.count,
             initialDirection: initialDirection
         )
+        for direction in pendingWindowSwitcherDirections.dropFirst() {
+            activeWindowSwitcherSelection?.advance(direction)
+        }
+        pendingWindowSwitcherDirections.removeAll()
         publishWindowSwitcherUpdate(.show)
     }
 
     private func commitWindowSwitcher() {
-        defer {
-            resetWindowSwitcher()
-            windowSwitcherHandler?(.hide)
-        }
-
-        guard let selectedWindow = currentWindowSwitcherSnapshot()?.selectedWindow else {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let selectedWindow = currentWindowSwitcherSnapshot()?.selectedWindow
+        cancelWindowSwitcher()
+        WindowSwitcherMetrics.record("modifier release to panel hide", since: start)
+        guard let selectedWindow else {
             return
         }
 
         windowSwitchingIndex.markFocused(selectedWindow)
-        let result = windowActivator.activate(selectedWindow)
-        if !result.succeeded {
-            console.error(result.message)
-        }
+        windowActivator.activateFromSwitcher(selectedWindow)
     }
 
     private func cancelWindowSwitcher() {
@@ -431,6 +452,10 @@ public final class ShortyController {
             return
         }
 
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer {
+            WindowSwitcherMetrics.record("panel \(kind)", since: start, details: "windows=\(snapshot.windows.count)")
+        }
         switch kind {
         case .show:
             windowSwitcherHandler?(.show(snapshot))
@@ -452,6 +477,7 @@ public final class ShortyController {
     }
 
     private func resetWindowSwitcher() {
+        pendingWindowSwitcherDirections.removeAll()
         activeWindowSwitcherMode = nil
         activeWindowSwitcherWindows = []
         activeWindowSwitcherSelection = nil
