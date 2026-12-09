@@ -16,6 +16,7 @@ final class ClipboardPickerSearchTests: XCTestCase {
         ]
 
         let entries = ClipboardPickerSearch.rootEntries(
+            pinned: [],
             history: history,
             snippetGroups: groups,
             query: "",
@@ -40,24 +41,8 @@ final class ClipboardPickerSearchTests: XCTestCase {
         ])
     }
 
-    func testHistoryIsCappedAtTheVisibleLimit() {
-        let history = (1...(ClipboardConstants.maxVisibleItems + 30))
-            .map { ClipboardItem(plainText: "History \($0)") }
-
-        let entries = ClipboardPickerSearch.rootEntries(
-            history: history,
-            snippetGroups: [],
-            query: "",
-            mode: .all
-        )
-
-        XCTAssertEqual(entries.compactMap(\.pasteResult).count, ClipboardConstants.maxVisibleItems)
-    }
-
-    func testRootSearchFlattensMatchingDescendants() throws {
-        let history = (1...25).map { index in
-            ClipboardItem(plainText: index == 25 ? "Deep needle" : "History \(index)")
-        }
+    func testRootSearchFlattensMatchingSnippetDescendantsAndKeepsPassedHistory() throws {
+        let matchingHistory = [ClipboardItem(plainText: "Deep needle")]
         let groups = [
             SnippetGroup(
                 title: "Work",
@@ -66,7 +51,8 @@ final class ClipboardPickerSearchTests: XCTestCase {
         ]
 
         let entries = ClipboardPickerSearch.rootEntries(
-            history: history,
+            pinned: [],
+            history: matchingHistory,
             snippetGroups: groups,
             query: "needle",
             mode: .all
@@ -75,11 +61,10 @@ final class ClipboardPickerSearchTests: XCTestCase {
         // Snippets lead here as they do unfiltered: one order, searched or not.
         XCTAssertEqual(entries.map(\.title), ["Snippets", "Greeting", "History", "Deep needle"])
         XCTAssertEqual(entries[1].pasteResult, .snippet(groupTitle: "Work", snippet: groups[0].snippets[0]))
-        XCTAssertEqual(entries[3].pasteResult, .history(history[24]))
+        XCTAssertEqual(entries[3].pasteResult, .history(matchingHistory[0]))
     }
 
     func testRootSearchKeepsMatchingFoldersOpenable() throws {
-        let history = (1...25).map { ClipboardItem(plainText: "History \($0)") }
         let groups = [
             SnippetGroup(
                 title: "Infrastructure",
@@ -88,7 +73,8 @@ final class ClipboardPickerSearchTests: XCTestCase {
         ]
 
         let entries = ClipboardPickerSearch.rootEntries(
-            history: history,
+            pinned: [],
+            history: [],
             snippetGroups: groups,
             query: "infra",
             mode: .all
@@ -133,8 +119,41 @@ final class ClipboardPickerSearchTests: XCTestCase {
         XCTAssertEqual(entry.presentation.trailingLineCountLabel, "+2")
     }
 
+    func testPinnedItemsAppearInOwnSectionAboveHistory() {
+        let newerPin = ClipboardItem(
+            plainText: "Newer pin",
+            pinnedAt: Date(timeIntervalSince1970: 200)
+        )
+        let olderPin = ClipboardItem(
+            plainText: "Older pin",
+            pinnedAt: Date(timeIntervalSince1970: 100)
+        )
+        let unpinned = ClipboardItem(plainText: "Regular copy")
+
+        let entries = ClipboardPickerSearch.rootEntries(
+            pinned: [newerPin, olderPin],
+            history: [unpinned],
+            snippetGroups: [],
+            query: "",
+            mode: .all
+        )
+
+        XCTAssertEqual(entries.map(\.title), ["Pinned", "Newer pin", "Older pin", "History", "Regular copy"])
+
+        let filtered = ClipboardPickerSearch.rootEntries(
+            pinned: [newerPin, olderPin],
+            history: [],
+            snippetGroups: [],
+            query: "pin",
+            mode: .all
+        )
+
+        XCTAssertEqual(filtered.map(\.title), ["Pinned", "Newer pin", "Older pin"])
+    }
+
     private func onlyHistoryEntry(for text: String) throws -> ClipboardPickerEntry {
         let entries = ClipboardPickerSearch.rootEntries(
+            pinned: [],
             history: [ClipboardItem(plainText: text)],
             snippetGroups: [],
             query: "",
@@ -211,6 +230,7 @@ final class ClipboardPickerSearchTests: XCTestCase {
         ]
 
         let entries = ClipboardPickerSearch.rootEntries(
+            pinned: [],
             history: history,
             snippetGroups: groups,
             query: "",
@@ -218,115 +238,5 @@ final class ClipboardPickerSearchTests: XCTestCase {
         )
 
         XCTAssertEqual(entries.map(\.title), ["Snippets", "Work"])
-    }
-
-    func testEmptyQueryShowsHistoryThenSnippetsInSourceOrder() {
-        let firstHistory = ClipboardItem(plainText: "Recent clipboard")
-        let secondHistory = ClipboardItem(plainText: "Older clipboard")
-        let groups = [
-            SnippetGroup(
-                title: "Work",
-                snippets: [
-                    Snippet(title: "Greeting", content: "Hello"),
-                    Snippet(title: "Signoff", content: "Thanks"),
-                ]
-            ),
-            SnippetGroup(
-                title: "Personal",
-                snippets: [
-                    Snippet(title: "Address", content: "123 Main"),
-                ]
-            ),
-        ]
-
-        let results = ClipboardPickerSearch.results(
-            history: [firstHistory, secondHistory],
-            snippetGroups: groups,
-            query: "",
-            mode: .all
-        )
-
-        XCTAssertEqual(results, [
-            .history(firstHistory),
-            .history(secondHistory),
-            .snippet(groupTitle: "Work", snippet: groups[0].snippets[0]),
-            .snippet(groupTitle: "Work", snippet: groups[0].snippets[1]),
-            .snippet(groupTitle: "Personal", snippet: groups[1].snippets[0]),
-        ])
-    }
-
-    func testSearchMatchesHistoryFullTextCaseInsensitively() {
-        let matching = ClipboardItem(plainText: "First line\nNeedle is on another line")
-        let nonmatching = ClipboardItem(plainText: "Other value")
-
-        let results = ClipboardPickerSearch.results(
-            history: [matching, nonmatching],
-            snippetGroups: [],
-            query: "needle",
-            mode: .all
-        )
-
-        XCTAssertEqual(results, [.history(matching)])
-    }
-
-    func testSearchMatchesSnippetGroupTitleSnippetTitleAndContent() {
-        let groupMatched = SnippetGroup(
-            title: "Infrastructure",
-            snippets: [Snippet(title: "Deploy", content: "ship it")]
-        )
-        let titleMatched = SnippetGroup(
-            title: "Work",
-            snippets: [Snippet(title: "Incident reply", content: "looking")]
-        )
-        let contentMatched = SnippetGroup(
-            title: "Personal",
-            snippets: [Snippet(title: "Note", content: "incident followup")]
-        )
-        let nonmatching = SnippetGroup(
-            title: "Other",
-            snippets: [Snippet(title: "Todo", content: "later")]
-        )
-
-        let results = ClipboardPickerSearch.results(
-            history: [],
-            snippetGroups: [groupMatched, titleMatched, contentMatched, nonmatching],
-            query: "incident",
-            mode: .all
-        )
-
-        XCTAssertEqual(results, [
-            .snippet(groupTitle: "Work", snippet: titleMatched.snippets[0]),
-            .snippet(groupTitle: "Personal", snippet: contentMatched.snippets[0]),
-        ])
-
-        let groupResults = ClipboardPickerSearch.results(
-            history: [],
-            snippetGroups: [groupMatched, titleMatched, contentMatched, nonmatching],
-            query: "infra",
-            mode: .all
-        )
-
-        XCTAssertEqual(groupResults, [
-            .snippet(groupTitle: "Infrastructure", snippet: groupMatched.snippets[0]),
-        ])
-    }
-
-    func testSnippetsOnlyModeExcludesHistory() {
-        let item = ClipboardItem(plainText: "Needle")
-        let group = SnippetGroup(
-            title: "Work",
-            snippets: [Snippet(title: "Needle", content: "snippet")]
-        )
-
-        let results = ClipboardPickerSearch.results(
-            history: [item],
-            snippetGroups: [group],
-            query: "needle",
-            mode: .snippetsOnly
-        )
-
-        XCTAssertEqual(results, [
-            .snippet(groupTitle: "Work", snippet: group.snippets[0]),
-        ])
     }
 }

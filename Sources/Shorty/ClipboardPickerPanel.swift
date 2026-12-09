@@ -6,20 +6,20 @@ import UniformTypeIdentifiers
 @MainActor
 final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private enum Metrics {
-        /// How far down the list cards are read ahead.
-        static let prefetchedLinks = 20
         static let panelWidth: CGFloat = 820
         static let listWidth: CGFloat = 320
         static let dividerWidth: CGFloat = 1
-        /// How far down the viewport the opening selection sits.
-        static let selectionContextRatio: CGFloat = 0.25
+        /// How far down the viewport the opening selection can sit while still
+        /// starting at `y = 0` so Snippets and Pinned stay visible above it.
+        static let selectionContextRatio: CGFloat = 0.60
         static let maxVisibleRows = 35
-        static let rowHeight: CGFloat = 24
-        static let headerRowHeight: CGFloat = 18
+        static let rowHeight: CGFloat = 28
+        static let headerRowHeight: CGFloat = 26
+        static let firstHeaderRowHeight: CGFloat = 20
         static let topPadding: CGFloat = 8
         static let searchHorizontalPadding: CGFloat = 8
         static let searchHeight: CGFloat = 22
-        static let searchBottomSpacing: CGFloat = 6
+        static let searchBottomSpacing: CGFloat = 4
         static let bottomPadding: CGFloat = 4
         static let nonOverflowSlack: CGFloat = 12
         static let topOffsetRatio: CGFloat = 0.20
@@ -30,6 +30,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     private let box: ShortyBoxController
     private let contentView = NSView()
     private let header = ShortyBoxHeaderView()
+    private let headerDivider = NSView()
     private var searchField: NSTextField { header.searchField }
     private let tableView = ClipboardPickerTableView()
     private let scrollView = ClipboardPickerScrollView()
@@ -44,15 +45,23 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
     private let detailDateFormatter = ClipboardItemDetailBuilder.defaultDateFormatter()
     private var mode: ClipboardPickerMode = .all
-    private var history: [ClipboardItem] = []
+    private var pinnedItems: [ClipboardItem] = []
+    private var historyItems: [ClipboardItem] = []
+    private var nextCursor: ClipboardHistoryCursor?
+    private var isLoadingNextPage = false
+    private var isSearchPending = false
+    private var searchGeneration = 0
+    private let searchQueue = DispatchQueue(label: "com.shorty.clipboard.search", qos: .userInitiated)
     private var snippetGroups: [SnippetGroup] = []
     private var currentFolder: ClipboardPickerFolder?
     private var query = ""
     private var entries: [ClipboardPickerEntry] = []
     private var selectedIndex = -1
+    private var onSearch: (@Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage)?
     private var onSelect: ((ClipboardPickerResult, ClipboardPickerActivationMode) -> Void)?
     private var onCancel: (() -> Void)?
     private var onDelete: ((ClipboardItem) -> Void)?
+    private var onTogglePin: ((ClipboardItem) -> Void)?
     private var closesBoxOnSelect = true
     private var savedSelection: NSRange?
     private var sourceIconCache: [String: NSImage] = [:]
@@ -98,6 +107,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
     func boxDidPresent(in window: NSWindow) {
         window.makeFirstResponder(searchField)
+        contentView.layoutSubtreeIfNeeded()
+        selectCurrentRow(anchorContextAbove: true)
     }
 
     func boxWillSuspend() {
@@ -110,6 +121,12 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     func boxPerformsKeyEquivalent(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if flags == .command, UInt32(event.keyCode) == UInt32(kVK_ANSI_Period) {
+            return togglePinSelectedHistoryItem()
+        }
+
         switch UInt32(event.keyCode) {
         case UInt32(kVK_Return), UInt32(kVK_ANSI_KeypadEnter):
             let activationMode = Self.activationMode(event: event)
@@ -133,6 +150,9 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         query = ""
         searchField.stringValue = ""
         savedSelection = nil
+        isSearchPending = false
+        isLoadingNextPage = false
+        searchGeneration += 1
         handler?()
     }
 
@@ -143,7 +163,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             searchField.stringValue = ""
             query = ""
             savedSelection = nil
-            applyFilter(resetSelection: true)
+            reloadPagesSynchronously(resetSelection: true)
             return true
         }
 
@@ -152,40 +172,48 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
     func show(
         mode: ClipboardPickerMode,
-        history: [ClipboardItem],
         snippetGroups: [SnippetGroup],
         closesBoxOnSelect: Bool = true,
+        onSearch: (@Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage)? = nil,
         onSelect: @escaping (ClipboardPickerResult, ClipboardPickerActivationMode) -> Void,
         onCancel: (() -> Void)? = nil,
-        onDelete: ((ClipboardItem) -> Void)? = nil
+        onDelete: ((ClipboardItem) -> Void)? = nil,
+        onTogglePin: ((ClipboardItem) -> Void)? = nil
     ) {
         self.mode = mode
-        self.history = history
         self.snippetGroups = snippetGroups
         self.closesBoxOnSelect = closesBoxOnSelect
         self.currentFolder = nil
         self.query = ""
         self.savedSelection = nil
+        self.onSearch = onSearch
         self.onSelect = onSelect
         self.onDelete = onDelete
+        self.onTogglePin = onTogglePin
         self.onCancel = onCancel
+        self.nextCursor = nil
+        self.isLoadingNextPage = false
+        self.isSearchPending = false
+        self.searchGeneration += 1
         searchField.stringValue = ""
         updateHeader()
 
-        applyFilter(resetSelection: true)
+        reloadPagesSynchronously(resetSelection: true)
     }
 
     func refresh(
-        history: [ClipboardItem],
         snippetGroups: [SnippetGroup],
         showsLinkPreviews: Bool
     ) {
-        self.history = history
+        let previousSelectedID = entries.indices.contains(selectedIndex) ? entries[selectedIndex].id : nil
+        let loadedCount = max(ClipboardConstants.pageSize, historyItems.count)
+
         self.snippetGroups = snippetGroups
         self.showsLinkPreviews = showsLinkPreviews
         if let folder = currentFolder {
             let roots = ClipboardPickerSearch.rootEntries(
-                history: history,
+                pinned: [],
+                history: [],
                 snippetGroups: snippetGroups,
                 query: "",
                 mode: mode
@@ -193,7 +221,11 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             currentFolder = roots.compactMap(\.folder).first(where: { $0.id == folder.id })
         }
         updateHeader()
-        applyFilter(resetSelection: false)
+        reloadPagesSynchronously(
+            resetSelection: false,
+            preferredEntryID: previousSelectedID,
+            pageLimit: loadedCount
+        )
     }
 
     func switchMode(_ mode: ClipboardPickerMode) {
@@ -203,7 +235,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         savedSelection = nil
         searchField.stringValue = ""
         updateHeader()
-        applyFilter(resetSelection: true)
+        reloadPagesSynchronously(resetSelection: true)
     }
 
     func hide() {
@@ -235,7 +267,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             return Metrics.rowHeight
         }
 
-        return height(for: entries[row])
+        return height(for: entries[row], at: row)
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -261,6 +293,9 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         divider.wantsLayer = true
         divider.layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.08).cgColor
 
+        headerDivider.wantsLayer = true
+        headerDivider.layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.08).cgColor
+
         footerDivider.wantsLayer = true
         footerDivider.layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.08).cgColor
 
@@ -268,7 +303,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         footer.textColor = .secondaryLabelColor
         footer.lineBreakMode = .byTruncatingTail
 
-        for view in [header, scrollView, divider, detailView, footerDivider, footer] as [NSView] {
+        for view in [header, headerDivider, scrollView, divider, detailView, footerDivider, footer] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
         }
@@ -278,19 +313,24 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
 
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Metrics.searchBottomSpacing),
+            headerDivider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Metrics.searchBottomSpacing),
+            headerDivider.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            headerDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            scrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scrollView.widthAnchor.constraint(equalToConstant: Metrics.listWidth),
             scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -Metrics.bottomPadding),
 
             divider.leadingAnchor.constraint(equalTo: scrollView.trailingAnchor),
             divider.widthAnchor.constraint(equalToConstant: Metrics.dividerWidth),
-            divider.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            divider.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
             divider.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
             detailView.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
             detailView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            detailView.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            detailView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
             detailView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
             footerDivider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
@@ -327,7 +367,11 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     private func updateFooter() {
         var parts: [String] = []
         if closesBoxOnSelect {
-            parts = ["↩ paste", "⌘↩ copy", "⌥↩ plain", "⇧↩ join", "⇧⌘E scratch pad", "⇧⌫ delete"]
+            parts = ["↩ paste", "⌘↩ copy"]
+            if let optionHint = optionReturnHint {
+                parts.append(optionHint)
+            }
+            parts += ["⇧↩ join", "⌘. pin", "⇧⌘E pad", "⇧⌫ delete"]
         } else {
             parts = ["↩ insert"]
         }
@@ -340,9 +384,23 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         footer.stringValue = parts.joined(separator: "    ")
     }
 
+    /// `⌥↩` pastes text alone: a picture's is what was read out of it, so
+    /// the hint says so, and goes when there is nothing read yet to paste.
+    private var optionReturnHint: String? {
+        guard entries.indices.contains(selectedIndex),
+              case let .history(item) = entries[selectedIndex],
+              item.plainText.isEmpty,
+              item.image != nil else {
+            return "⌥↩ plain"
+        }
+
+        return item.readableText.isEmpty ? nil : "⌥↩ text"
+    }
+
     private func configureTable() {
         scrollView.contentView = ClipboardPickerClipView()
 
+        tableView.style = .plain
         tableView.headerView = nil
         tableView.rowHeight = Metrics.rowHeight
         tableView.intercellSpacing = NSSize(width: 0, height: 0)
@@ -381,11 +439,36 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         scrollView.drawsBackground = false
         scrollView.wantsLayer = true
         scrollView.layer?.masksToBounds = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(scrollViewBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+    }
+
+    @objc
+    private func scrollViewBoundsDidChange(_ notification: Notification) {
+        loadNextPageIfNeeded()
+    }
+
+    private var pageStep: Int {
+        let viewportHeight = scrollView.contentView.bounds.height
+        guard viewportHeight > 0 else {
+            return 10
+        }
+        return max(1, Int(floor(viewportHeight / Metrics.rowHeight)) - 1)
     }
 
     func controlTextDidChange(_ notification: Notification) {
         query = searchField.stringValue
-        applyFilter(resetSelection: true)
+        if currentFolder != nil || mode == .snippetsOnly {
+            applyFilter(resetSelection: true)
+            return
+        }
+
+        searchFirstPageAsynchronously()
     }
 
     func control(
@@ -400,6 +483,22 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         case #selector(NSResponder.moveDown(_:)):
             moveSelection(by: 1)
+            return true
+
+        // AppKit maps `cmd+up` and `cmd+down` in a text field to
+        // `moveToBeginningOfDocument:` / `moveToEndOfDocument:`; the picker
+        // treats them as viewport page jumps alongside `PageUp` / `PageDown`.
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)),
+            #selector(NSResponder.pageUp(_:)),
+            #selector(NSResponder.scrollPageUp(_:)):
+            moveSelection(by: -pageStep)
+            return true
+
+        case #selector(NSResponder.moveToEndOfDocument(_:)),
+            #selector(NSResponder.pageDown(_:)),
+            #selector(NSResponder.scrollPageDown(_:)):
+            loadNextPageSynchronouslyIfNeeded(forStep: pageStep)
+            moveSelection(by: pageStep)
             return true
 
         case #selector(NSResponder.moveLeft(_:)):
@@ -454,13 +553,153 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
     }
 
+    private func flushPendingSearchIfNeeded() {
+        guard isSearchPending else {
+            return
+        }
+
+        reloadPagesSynchronously(resetSelection: true)
+    }
+
+    private func reloadPagesSynchronously(
+        resetSelection: Bool,
+        preferredEntryID: String? = nil,
+        pageLimit: Int = ClipboardConstants.pageSize
+    ) {
+        searchGeneration += 1
+        isLoadingNextPage = false
+        isSearchPending = false
+
+        if mode == .all, currentFolder == nil, let onSearch {
+            let page = onSearch(query, nil, max(ClipboardConstants.pageSize, pageLimit))
+            pinnedItems = page.pinned
+            historyItems = page.items
+            nextCursor = page.nextCursor
+        } else {
+            pinnedItems = []
+            historyItems = []
+            nextCursor = nil
+        }
+
+        applyFilter(resetSelection: resetSelection, preferredEntryID: preferredEntryID)
+    }
+
+    private func searchFirstPageAsynchronously() {
+        searchGeneration += 1
+        let generation = searchGeneration
+        let activeQuery = query
+        isLoadingNextPage = false
+
+        guard let onSearch else {
+            isSearchPending = false
+            applyFilter(resetSelection: true)
+            return
+        }
+
+        isSearchPending = true
+        searchQueue.async { [weak self] in
+            let page = onSearch(activeQuery, nil, ClipboardConstants.pageSize)
+            DispatchQueue.main.async {
+                guard let self, self.searchGeneration == generation else {
+                    return
+                }
+                self.isSearchPending = false
+                self.pinnedItems = page.pinned
+                self.historyItems = page.items
+                self.nextCursor = page.nextCursor
+                self.applyFilter(resetSelection: true)
+            }
+        }
+    }
+
+    private func loadNextPageIfNeeded() {
+        guard mode == .all,
+              currentFolder == nil,
+              !isLoadingNextPage,
+              !isSearchPending,
+              let cursor = nextCursor,
+              let onSearch else {
+            return
+        }
+
+        let visibleRect = scrollView.contentView.bounds
+        let visibleRows = tableView.rows(in: visibleRect)
+        let lastVisibleRow = visibleRows.location + visibleRows.length
+        let nearBottomByScroll = lastVisibleRow >= entries.count - 15
+        let nearBottomBySelection = selectedIndex >= entries.count - 15
+        guard nearBottomByScroll || nearBottomBySelection else {
+            return
+        }
+
+        isLoadingNextPage = true
+        let generation = searchGeneration
+        let activeQuery = query
+
+        searchQueue.async { [weak self] in
+            let page = onSearch(activeQuery, cursor, ClipboardConstants.pageSize)
+            DispatchQueue.main.async {
+                guard let self, self.searchGeneration == generation else {
+                    return
+                }
+                self.isLoadingNextPage = false
+                self.appendNextPage(page)
+            }
+        }
+    }
+
+    private func loadNextPageSynchronouslyIfNeeded(forStep step: Int) {
+        flushPendingSearchIfNeeded()
+
+        guard mode == .all,
+              currentFolder == nil,
+              let cursor = nextCursor,
+              let onSearch,
+              selectedIndex + step >= entries.count - 1 else {
+            return
+        }
+
+        // Invalidate any in-flight background page load for the same cursor so
+        // it cannot append a duplicate page when it returns to the main thread.
+        searchGeneration += 1
+        isLoadingNextPage = false
+
+        let page = onSearch(query, cursor, ClipboardConstants.pageSize)
+        appendNextPage(page)
+    }
+
+    private func appendNextPage(_ page: ClipboardHistoryPage) {
+        nextCursor = page.nextCursor
+        guard !page.items.isEmpty else {
+            return
+        }
+
+        let savedOrigin = scrollView.contentView.bounds.origin
+        historyItems.append(contentsOf: page.items)
+        entries = ClipboardPickerSearch.rootEntries(
+            pinned: pinnedItems,
+            history: historyItems,
+            snippetGroups: snippetGroups,
+            query: query,
+            mode: mode
+        )
+        resizePanelForCurrentEntries()
+        tableView.reloadData()
+        syncTableWidth()
+        if entries.indices.contains(selectedIndex), entries[selectedIndex].isSelectable {
+            tableView.selectRowIndexes(IndexSet(integer: selectedIndex), byExtendingSelection: false)
+        }
+        scrollView.contentView.scroll(to: savedOrigin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
     private func applyFilter(resetSelection: Bool, preferredEntryID: String? = nil) {
         if let currentFolder {
             entries = ClipboardPickerSearch.folderEntries(in: currentFolder, query: query)
             entries.append(.back(".."))
         } else {
             entries = ClipboardPickerSearch.rootEntries(
-                history: history,
+                pinned: pinnedItems,
+                history: historyItems,
                 snippetGroups: snippetGroups,
                 query: query,
                 mode: mode
@@ -477,42 +716,11 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         resizePanelForCurrentEntries()
         tableView.reloadData()
         syncTableWidth()
-        selectCurrentRow(anchorContextAbove: true)
-        prefetchLinkPreviews()
-    }
-
-    /// The cards for the links on screen, fetched before they are asked for.
-    /// Only the opening stretch of the list: further down is scrolling the
-    /// user has not done, and the cards keep for a week once read.
-    func prefetchLinkPreviews(_ urls: [URL]) {
-        guard showsLinkPreviews else {
-            return
-        }
-
-        detailView.prefetch(urls)
-    }
-
-    private func prefetchLinkPreviews() {
-        guard showsLinkPreviews else {
-            return
-        }
-
-        let urls = entries
-            .prefix(Metrics.prefetchedLinks)
-            .compactMap { entry -> URL? in
-                guard case let .history(item) = entry,
-                      ClipboardItemDetailBuilder.isLink(item.plainText) else {
-                    return nil
-                }
-
-                return URL(string: item.plainText.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-
-        detailView.prefetch(urls)
+        selectCurrentRow(anchorContextAbove: resetSelection && preferredEntryID == nil)
     }
 
     private func resizePanelForCurrentEntries() {
-        let documentContentHeight = entries.reduce(CGFloat(0)) { $0 + height(for: $1) }
+        let documentContentHeight = entries.enumerated().reduce(CGFloat(0)) { $0 + height(for: $1.element, at: $1.offset) }
         let documentHeight = max(documentContentHeight + Metrics.nonOverflowSlack, Metrics.rowHeight)
 
         contentView.layoutSubtreeIfNeeded()
@@ -643,7 +851,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         switch entries[selectedIndex] {
         case let .history(item):
             // A picture with words read out of it has something to work on.
-            text = item.plainText.isEmpty ? (item.ocrText ?? "") : item.plainText
+            text = item.readableText
         case let .snippet(_, snippet):
             text = snippet.content
         default:
@@ -714,6 +922,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func moveSelection(by offset: Int) {
+        flushPendingSearchIfNeeded()
+
         let selectableIndices = entries.indices.filter { entries[$0].isSelectable }
         guard !selectableIndices.isEmpty else {
             return
@@ -726,18 +936,13 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
 
         let lastPosition = selectableIndices.index(before: selectableIndices.endIndex)
-        let nextPosition: Int
-
-        if offset < 0, currentPosition == selectableIndices.startIndex {
-            nextPosition = lastPosition
-        } else if offset > 0, currentPosition == lastPosition {
-            nextPosition = selectableIndices.startIndex
-        } else {
-            nextPosition = min(max(currentPosition + offset, selectableIndices.startIndex), lastPosition)
-        }
+        let nextPosition = min(max(currentPosition + offset, selectableIndices.startIndex), lastPosition)
 
         selectedIndex = selectableIndices[nextPosition]
         selectCurrentRow()
+        if offset > 0 {
+            loadNextPageIfNeeded()
+        }
     }
 
     private func selectHoveredRow(_ row: Int) {
@@ -751,6 +956,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func updateDetail() {
+        updateFooter()
         guard entries.indices.contains(selectedIndex) else {
             detailView.update(with: nil)
             return
@@ -765,11 +971,13 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     }
 
     private func activateSelected(activationMode: ClipboardPickerActivationMode) {
+        flushPendingSearchIfNeeded()
         activate(row: selectedIndex, activationMode: activationMode)
     }
 
     private func enterSelectedFolderIfNeeded() -> Bool {
-        enterFolder(at: selectedIndex)
+        flushPendingSearchIfNeeded()
+        return enterFolder(at: selectedIndex)
     }
 
     private func enterFolder(at row: Int) -> Bool {
@@ -780,8 +988,44 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         currentFolder = folder
         query = ""
         searchField.stringValue = ""
+        isSearchPending = false
+        isLoadingNextPage = false
+        searchGeneration += 1
         updateHeader()
         applyFilter(resetSelection: true)
+        return true
+    }
+
+    /// Pins or unpins the selected history entry and keeps selection on it so
+    /// the user immediately sees where it moved (and can press `⌘.` again to undo).
+    private func togglePinSelectedHistoryItem() -> Bool {
+        flushPendingSearchIfNeeded()
+
+        guard let onTogglePin,
+              entries.indices.contains(selectedIndex),
+              case let .history(item) = entries[selectedIndex] else {
+            NSSound.beep()
+            return true
+        }
+
+        let targetID = ClipboardPickerEntry.history(item).id
+        let previousIndex = selectedIndex
+        let loadedCount = max(ClipboardConstants.pageSize, historyItems.count)
+        onTogglePin(item)
+        reloadPagesSynchronously(
+            resetSelection: true,
+            preferredEntryID: targetID,
+            pageLimit: loadedCount
+        )
+
+        if !entries.indices.contains(selectedIndex) || entries[selectedIndex].id != targetID {
+            selectedIndex = min(previousIndex, entries.indices.last ?? 0)
+            if entries.indices.contains(selectedIndex), !entries[selectedIndex].isSelectable {
+                selectedIndex = firstSelectableIndex() ?? -1
+            }
+            selectCurrentRow()
+        }
+
         return true
     }
 
@@ -789,6 +1033,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
     /// it was so a run of deletes does not jump about. Snippets come from the
     /// config, so they are not ours to delete.
     private func deleteSelectedHistoryItem() -> Bool {
+        flushPendingSearchIfNeeded()
+
         guard entries.indices.contains(selectedIndex),
               case let .history(item) = entries[selectedIndex] else {
             NSSound.beep()
@@ -796,7 +1042,8 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
 
         onDelete?(item)
-        history.removeAll { $0.id == item.id }
+        pinnedItems.removeAll { $0.id == item.id }
+        historyItems.removeAll { $0.id == item.id }
 
         let previousIndex = selectedIndex
         applyFilter(resetSelection: true)
@@ -853,7 +1100,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         query = ""
         searchField.stringValue = ""
         updateHeader()
-        applyFilter(resetSelection: true, preferredEntryID: parentEntryID)
+        reloadPagesSynchronously(resetSelection: true, preferredEntryID: parentEntryID)
         return true
     }
 
@@ -862,15 +1109,27 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         entries.indices.first { entries[$0].isSelectable }
     }
 
-    /// Opens on the newest history item, leaving the snippets above it one
-    /// `up` away. While filtering, the first match wins whatever section it is
-    /// in, since that is what the query asked for.
+    /// Opens on the newest unpinned history item, leaving pinned items and
+    /// snippets above it one `up` away. While filtering, the first match wins
+    /// whatever section it is in, since that is what the query asked for.
     private func initialSelectionIndex() -> Int? {
         guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return firstSelectableIndex()
         }
 
-        let historyIndex = entries.indices.first { index in
+        let unpinnedHistoryIndex = entries.indices.first { index in
+            if case let .history(item) = entries[index], !item.isPinned {
+                return true
+            }
+
+            return false
+        }
+
+        if let unpinnedHistoryIndex {
+            return unpinnedHistoryIndex
+        }
+
+        let anyHistoryIndex = entries.indices.first { index in
             if case .history = entries[index] {
                 return true
             }
@@ -878,7 +1137,7 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
             return false
         }
 
-        return historyIndex ?? firstSelectableIndex()
+        return anyHistoryIndex ?? firstSelectableIndex()
     }
 
     private func selectCurrentRow(anchorContextAbove: Bool = false) {
@@ -893,22 +1152,35 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
         if anchorContextAbove {
             scrollKeepingContextAboveSelection()
+        } else if selectedIndex == firstSelectableIndex() {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else if selectedIndex > 0, case .header = entries[selectedIndex - 1] {
+            let rect = tableView.rect(ofRow: selectedIndex - 1).union(tableView.rect(ofRow: selectedIndex))
+            tableView.scrollToVisible(rect)
         } else {
             tableView.scrollRowToVisible(selectedIndex)
         }
     }
 
-    /// Opening on the newest history item would otherwise scroll the snippets
-    /// off the top. Leave the selected row a little way down the viewport so
-    /// whatever sits above it stays in view.
+    /// Opening on the newest history item would otherwise scroll Snippets and
+    /// Pinned off the top. Keep the list at `y = 0` whenever the initial
+    /// selection fits in the upper part of the viewport; otherwise leave a
+    /// slice of context above it.
     private func scrollKeepingContextAboveSelection() {
-        let rowRect = tableView.rect(ofRow: selectedIndex)
         let viewportHeight = scrollView.contentView.bounds.height
-        let maximumOffset = max(0, tableView.frame.height - viewportHeight)
-        let offset = min(
-            max(0, rowRect.minY - viewportHeight * Metrics.selectionContextRatio),
-            maximumOffset
-        )
+        guard viewportHeight > 0 else {
+            return
+        }
+
+        let rowRect = tableView.rect(ofRow: selectedIndex)
+        let offset: CGFloat
+        if rowRect.maxY <= viewportHeight * Metrics.selectionContextRatio {
+            offset = 0
+        } else {
+            let maximumOffset = max(0, tableView.frame.height - viewportHeight)
+            offset = min(max(0, rowRect.minY - viewportHeight * 0.25), maximumOffset)
+        }
 
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -916,12 +1188,28 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
 
     private func makeCell(for entry: ClipboardPickerEntry) -> NSView {
         let presentation = entry.presentation
+        let isHeader: Bool
+        let isPinned: Bool
+        switch entry {
+        case .header:
+            isHeader = true
+            isPinned = false
+        case let .history(item):
+            isHeader = false
+            isPinned = item.isPinned
+        default:
+            isHeader = false
+            isPinned = false
+        }
+
         return ClipboardPickerCellView(
             title: presentation.title,
             trailingLabel: presentation.trailingLineCountLabel,
             textColor: textColor(for: entry),
             icon: image(for: entry),
+            isHeader: isHeader,
             showsDisclosure: showsDisclosure(for: entry),
+            isPinned: isPinned,
             layoutWidthLimit: Metrics.panelWidth
         )
     }
@@ -935,10 +1223,10 @@ final class ClipboardPickerPanelController: NSObject, ShortyBoxContent, NSTableV
         }
     }
 
-    private func height(for entry: ClipboardPickerEntry) -> CGFloat {
+    private func height(for entry: ClipboardPickerEntry, at row: Int) -> CGFloat {
         switch entry {
         case .header:
-            return Metrics.headerRowHeight
+            return row == 0 ? Metrics.firstHeaderRowHeight : Metrics.headerRowHeight
         case .folder, .history, .snippet, .back, .empty:
             return Metrics.rowHeight
         }
@@ -1031,8 +1319,9 @@ private final class ClipboardPickerRowView: NSTableRowView {
             return
         }
 
-        NSColor.systemBlue.setFill()
-        bounds.insetBy(dx: 0, dy: 1).fill()
+        NSColor(calibratedWhite: 1, alpha: 0.12).setFill()
+        let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 6, yRadius: 6)
+        pill.fill()
     }
 }
 
@@ -1040,21 +1329,27 @@ private final class ClipboardPickerRowView: NSTableRowView {
 private final class ClipboardPickerCellView: NSTableCellView {
     private enum Metrics {
         static let iconSize: CGFloat = 16
-        static let iconLeading: CGFloat = 0
-        static let textSpacing: CGFloat = 4
-        static let trailingPadding: CGFloat = 30
-        static let headerLeading: CGFloat = 0
+        static let iconLeading: CGFloat = 14
+        static let textSpacing: CGFloat = 7
+        static let trailingPadding: CGFloat = 14
+        static let headerLeading: CGFloat = 14
+        static let headerBottomPadding: CGFloat = 3
         static let disclosureSize: CGFloat = 12
-        static let disclosureTrailing: CGFloat = 24
-        static let disclosureSpacing: CGFloat = 8
+        static let disclosureTrailing: CGFloat = 14
+        static let disclosureSpacing: CGFloat = 6
     }
 
     private let title: String
     private let trailingLabel: String?
     private let textColor: NSColor
-    private let font = NSFont.systemFont(ofSize: 13)
+    private let font = NSFont.systemFont(ofSize: 13, weight: .regular)
+    private let selectedFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+    private let headerFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    private let trailingFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
     private let iconView: NSImageView?
+    private let isHeader: Bool
     private let showsDisclosure: Bool
+    private let isPinned: Bool
     private let layoutWidthLimit: CGFloat
 
     init(
@@ -1062,13 +1357,17 @@ private final class ClipboardPickerCellView: NSTableCellView {
         trailingLabel: String?,
         textColor: NSColor,
         icon: NSImage?,
+        isHeader: Bool,
         showsDisclosure: Bool,
+        isPinned: Bool,
         layoutWidthLimit: CGFloat
     ) {
         self.title = title
         self.trailingLabel = trailingLabel
         self.textColor = textColor
+        self.isHeader = isHeader
         self.showsDisclosure = showsDisclosure
+        self.isPinned = isPinned
         self.layoutWidthLimit = layoutWidthLimit
 
         if let icon {
@@ -1091,11 +1390,15 @@ private final class ClipboardPickerCellView: NSTableCellView {
         true
     }
 
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            needsDisplay = true
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
-        let textHeight = ceil(font.ascender - font.descender + font.leading)
-        let textY = floor((bounds.height - textHeight) / 2)
         let visibleWidth = enclosingScrollView?.contentSize.width
         let layoutWidth = max(
             1,
@@ -1105,6 +1408,24 @@ private final class ClipboardPickerCellView: NSTableCellView {
                 visibleWidth.flatMap { $0 > 0 ? $0 : nil } ?? layoutWidthLimit
             )
         )
+
+        if isHeader {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: headerFont,
+                .foregroundColor: NSColor.tertiaryLabelColor,
+                .kern: 0.5,
+            ]
+            let label = title.uppercased() as NSString
+            let textHeight = ceil(headerFont.ascender - headerFont.descender + headerFont.leading)
+            let textY = max(0, bounds.height - textHeight - Metrics.headerBottomPadding)
+            label.draw(at: NSPoint(x: Metrics.headerLeading, y: textY), withAttributes: attributes)
+            return
+        }
+
+        let isSelected = backgroundStyle == .emphasized
+        let activeFont = isSelected ? selectedFont : font
+        let textHeight = ceil(activeFont.ascender - activeFont.descender + activeFont.leading)
+        let textY = floor((bounds.height - textHeight) / 2)
         let textStart: CGFloat
         var textEnd = layoutWidth - Metrics.trailingPadding
 
@@ -1135,28 +1456,44 @@ private final class ClipboardPickerCellView: NSTableCellView {
                 width: Metrics.disclosureSize,
                 height: Metrics.disclosureSize
             )
-            drawDisclosure(in: rect)
+            drawDisclosure(in: rect, isSelected: isSelected)
+            textEnd = rect.minX - Metrics.disclosureSpacing
+        } else if isPinned {
+            let rect = NSRect(
+                x: layoutWidth - Metrics.disclosureTrailing - Metrics.disclosureSize,
+                y: floor((bounds.height - Metrics.disclosureSize) / 2),
+                width: Metrics.disclosureSize,
+                height: Metrics.disclosureSize
+            )
+            drawPin(in: rect)
             textEnd = rect.minX - Metrics.disclosureSpacing
         }
 
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byClipping
+        let resolvedTextColor: NSColor = isSelected ? .labelColor : textColor.withAlphaComponent(0.85)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: textColor,
+            .font: activeFont,
+            .foregroundColor: resolvedTextColor,
             .paragraphStyle: paragraphStyle,
         ]
         if let trailingLabel {
+            let trailingAttributes: [NSAttributedString.Key: Any] = [
+                .font: trailingFont,
+                .foregroundColor: isSelected ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor,
+                .paragraphStyle: paragraphStyle,
+            ]
             let marker = trailingLabel as NSString
-            let markerWidth = ceil(marker.size(withAttributes: attributes).width)
+            let markerWidth = ceil(marker.size(withAttributes: trailingAttributes).width)
+            let markerHeight = ceil(trailingFont.ascender - trailingFont.descender + trailingFont.leading)
             let markerX = max(textStart, textEnd - markerWidth)
             let markerRect = NSRect(
                 x: markerX,
-                y: textY,
+                y: floor((bounds.height - markerHeight) / 2),
                 width: markerWidth,
-                height: textHeight
+                height: markerHeight
             )
-            marker.draw(at: markerRect.origin, withAttributes: attributes)
+            marker.draw(at: markerRect.origin, withAttributes: trailingAttributes)
             textEnd = markerRect.minX - Metrics.textSpacing
         }
 
@@ -1174,14 +1511,48 @@ private final class ClipboardPickerCellView: NSTableCellView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private func drawDisclosure(in rect: NSRect) {
-        NSColor.labelColor.setFill()
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: rect.midX - 3, y: rect.midY - 5))
-        path.line(to: NSPoint(x: rect.midX + 4, y: rect.midY))
-        path.line(to: NSPoint(x: rect.midX - 3, y: rect.midY + 5))
-        path.close()
-        path.fill()
+    private func drawPin(in rect: NSRect) {
+        let tint: NSColor = backgroundStyle == .emphasized
+            ? NSColor.white.withAlphaComponent(0.9)
+            : .secondaryLabelColor
+        let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+            .applying(.init(paletteColors: [tint]))
+        guard let symbol = NSImage(
+            systemSymbolName: "pin.fill",
+            accessibilityDescription: "Pinned"
+        )?.withSymbolConfiguration(configuration) else {
+            return
+        }
+
+        let symbolSize = symbol.size
+        let target = NSRect(
+            x: floor(rect.midX - symbolSize.width / 2),
+            y: floor(rect.midY - symbolSize.height / 2),
+            width: symbolSize.width,
+            height: symbolSize.height
+        )
+        symbol.draw(
+            in: target,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: nil
+        )
+    }
+
+    private func drawDisclosure(in rect: NSRect, isSelected: Bool) {
+        let chevron = "›" as NSString
+        let chevronFont = NSFont.systemFont(ofSize: 14, weight: .regular)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: chevronFont,
+            .foregroundColor: isSelected ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor,
+        ]
+        let size = chevron.size(withAttributes: attributes)
+        chevron.draw(
+            at: NSPoint(x: rect.maxX - size.width, y: floor((bounds.height - size.height) / 2)),
+            withAttributes: attributes
+        )
     }
 
     private func truncatedTitle(

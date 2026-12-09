@@ -1,9 +1,10 @@
 import AppKit
 import Carbon
+import ServiceManagement
 import ShortyCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller: ShortyController
 
     private var statusItem: NSStatusItem?
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shortcutsHeaderItem = NSMenuItem(title: "Shortcuts", action: nil, keyEquivalent: "")
     private let emptyShortcutsItem = NSMenuItem(title: "No shortcuts loaded", action: nil, keyEquivalent: "")
     private let keepAwakeItem = NSMenuItem(title: "Caffeinate", action: nil, keyEquivalent: "")
+    private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: nil, keyEquivalent: "")
     private var dynamicShortcutItems: [NSMenuItem] = []
     let box = ShortyBoxController()
     private lazy var clipboardPickerPanel = ClipboardPickerPanelController(box: box)
@@ -34,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let recentApps = RecentAppStore()
     private lazy var commandPalettePanel = CommandPalettePanelController(box: box)
     private let windowSwitcherPanel = WindowSwitcherPanelController()
+    private var pickerRefreshScheduled = false
 
     init(controller: ShortyController) {
         self.controller = controller
@@ -63,13 +66,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.scratchPadHandler = { [weak self] in
             DispatchQueue.main.async {
                 self?.showScratchPad()
-            }
-        }
-        // A copied link is read the moment it lands, so its card is waiting
-        // by the time the picker is opened at all.
-        controller.clipboardCaptureHandler = { [weak self] item in
-            DispatchQueue.main.async {
-                self?.prefetchLinkPreview(for: item)
             }
         }
         commandPalettePanel.pickerRequestHandler = { [weak self] kind, palette in
@@ -110,6 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.permissionRequestHandler = { [weak self] pane in
             DispatchQueue.main.async {
                 self?.openPermissionSettings(pane)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: ClipboardHistoryStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.schedulePickerRefresh()
             }
         }
 
@@ -205,6 +210,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        launchAtLoginItem.action = #selector(toggleLaunchAtLogin)
+        launchAtLoginItem.target = self
+        menu.addItem(launchAtLoginItem)
+        updateLaunchAtLoginItem()
+
         let accessibilityItem = NSMenuItem(
             title: "Open Accessibility Settings",
             action: #selector(openAccessibilitySettings),
@@ -221,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
+        menu.delegate = self
         statusItem.menu = menu
     }
 
@@ -381,16 +392,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusIcon()
     }
 
-    /// Reads a copied link's card straight away. The setting is honoured
-    /// here too: with previews off, nothing is fetched at all.
-    private func prefetchLinkPreview(for item: ClipboardItem) {
-        guard controller.loadedClipboardSettings.linkPreviewsEnabled,
-              ClipboardItemDetailBuilder.isLink(item.plainText),
-              let url = URL(string: item.plainText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+    func menuWillOpen(_ menu: NSMenu) {
+        updateLaunchAtLoginItem()
+    }
+
+    private func updateLaunchAtLoginItem() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            launchAtLoginItem.isEnabled = false
+            launchAtLoginItem.state = .off
+            launchAtLoginItem.toolTip = "Available when running as Shorty.app"
             return
         }
 
-        clipboardPickerPanel.prefetchLinkPreviews([url])
+        let status = SMAppService.mainApp.status
+        launchAtLoginItem.isEnabled = true
+        launchAtLoginItem.state = status == .enabled ? .on : .off
+        launchAtLoginItem.toolTip = status == .requiresApproval
+            ? "Needs approval in System Settings > General > Login Items"
+            : nil
+    }
+
+    @objc
+    private func toggleLaunchAtLogin() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return
+        }
+
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+                if service.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        } catch {
+            Console().error("Launch at Login toggle failed: \(error.localizedDescription)")
+            updateStatus("Launch at Login failed: \(error.localizedDescription)")
+        }
+
+        updateLaunchAtLoginItem()
     }
 
     /// The menu bar cup fills while sleep is held off and empties when it is
@@ -494,14 +537,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.clipboardPickerPanel.showsLinkPreviews = self.controller.loadedClipboardSettings.linkPreviewsEnabled
             self.clipboardPickerPanel.show(
                 mode: Self.pickerMode(for: kind),
-                history: self.controller.recentClipboardItems(),
                 snippetGroups: self.controller.currentSnippetGroups(),
                 closesBoxOnSelect: false,
+                onSearch: self.controller.makeClipboardSearchHandler(),
                 onSelect: { [weak palette] result, _ in
                     palette?.insertTextFromPicker(Self.text(for: result))
                 },
                 onCancel: { [weak palette] in
                     palette?.cancelNestedPicker()
+                },
+                onTogglePin: { [weak self] item in
+                    self?.controller.setClipboardItemPinned(!item.isPinned, item: item)
                 }
             )
         }
@@ -513,7 +559,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 refreshCommandPaletteData(palette)
             } else if let picker = content as? ClipboardPickerPanelController {
                 picker.refresh(
-                    history: controller.recentClipboardItems(),
                     snippetGroups: controller.currentSnippetGroups(),
                     showsLinkPreviews: controller.loadedClipboardSettings.linkPreviewsEnabled
                 )
@@ -521,9 +566,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Catches an open picker up with copies and read pictures that landed
+    /// after it opened. A burst becomes one reload, so the list does not
+    /// flicker while pictures already stored are being read.
+    private func schedulePickerRefresh() {
+        guard !pickerRefreshScheduled, box.topContent is ClipboardPickerPanelController else {
+            return
+        }
+
+        pickerRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else {
+                return
+            }
+
+            pickerRefreshScheduled = false
+            guard box.topContent is ClipboardPickerPanelController else {
+                return
+            }
+
+            refreshResumedStack([clipboardPickerPanel])
+        }
+    }
+
     private func refreshCommandPaletteData(_ palette: CommandPalettePanelController) {
         palette.settings = controller.loadedCommandBox
-        palette.history = controller.recentClipboardItems()
+        palette.historyCount = controller.clipboardItemCount()
         palette.keepAwake = controller.isKeepAwakeActive
         palette.applications = applicationIndex.current()
         palette.applicationOpens = recentApps.opens()
@@ -648,8 +716,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboardPickerPanel.showsLinkPreviews = controller.loadedClipboardSettings.linkPreviewsEnabled
         clipboardPickerPanel.show(
             mode: Self.pickerMode(for: kind),
-            history: controller.recentClipboardItems(),
             snippetGroups: controller.currentSnippetGroups(),
+            onSearch: controller.makeClipboardSearchHandler(),
             onSelect: { [weak self] result, activationMode in
                 self?.pastePickerResult(
                     result,
@@ -658,6 +726,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onDelete: { [weak self] item in
                 self?.controller.deleteClipboardItem(item)
+            },
+            onTogglePin: { [weak self] item in
+                self?.controller.setClipboardItemPinned(!item.isPinned, item: item)
             }
         )
     }

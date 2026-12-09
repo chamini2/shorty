@@ -97,7 +97,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public var plainText: String
     /// What Vision read in `image`, once it has. A label and a search key,
-    /// never what gets pasted.
+    /// and what a plain-text paste of the picture puts down.
     public var ocrText: String?
     public var rtfData: Data?
     public var rtfdData: Data?
@@ -110,6 +110,96 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
     public var image: ClipboardAsset?
     /// Files copied in Finder, kept as paths rather than copies.
     public var files: [ClipboardFileReference]
+    /// Set when the user pinned this item so it stays at the top and is never
+    /// trimmed by the history limit. Not part of `id`.
+    public var pinnedAt: Date?
+    private let storedIsRichText: Bool
+
+    public var isPinned: Bool {
+        pinnedAt != nil
+    }
+
+    /// The words in the item: its own text, else what was read out of its
+    /// picture. Empty when it has neither.
+    public var readableText: String {
+        plainText.isEmpty ? (ocrText ?? "") : plainText
+    }
+
+    public var isRichText: Bool {
+        rtfData != nil || rtfdData != nil || storedIsRichText
+    }
+
+    public var estimatedByteSize: Int {
+        plainText.utf8.count
+            + (rtfData?.count ?? 0)
+            + (rtfdData?.count ?? 0)
+            + (image?.byteSize ?? 0)
+            + additionalRepresentations.reduce(0) { $0 + $1.data.count }
+    }
+
+    public static func == (lhs: ClipboardItem, rhs: ClipboardItem) -> Bool {
+        lhs.id == rhs.id
+            && lhs.plainText == rhs.plainText
+            && lhs.ocrText == rhs.ocrText
+            && lhs.rtfData == rhs.rtfData
+            && lhs.rtfdData == rhs.rtfdData
+            && lhs.additionalRepresentations == rhs.additionalRepresentations
+            && lhs.createdAt == rhs.createdAt
+            && lhs.updatedAt == rhs.updatedAt
+            && lhs.source == rhs.source
+            && lhs.image == rhs.image
+            && lhs.files == rhs.files
+            && lhs.pinnedAt == rhs.pinnedAt
+            && lhs.isRichText == rhs.isRichText
+    }
+
+    public static func foldForSearch(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+    }
+
+    static func searchableFields(
+        plainText: String,
+        ocrText: String?,
+        hasImage: Bool,
+        files: [ClipboardFileReference]
+    ) -> [String] {
+        var values: [String] = []
+        if !plainText.isEmpty {
+            values.append(plainText)
+        } else if hasImage {
+            values.append("image")
+            if let ocrText, !ocrText.isEmpty {
+                values.append(ocrText)
+            }
+        }
+        for file in files {
+            if !file.name.isEmpty {
+                values.append(file.name)
+            }
+            if !file.path.isEmpty {
+                values.append(file.path)
+            }
+        }
+        return values
+    }
+
+    /// Joins distinct fields with ASCII record separator (`\u{1E}`) so FTS5 and
+    /// `LIKE` queries cannot match across field boundaries (e.g. end of text +
+    /// start of file path).
+    static func makeFoldedSearchBody(
+        plainText: String,
+        ocrText: String?,
+        hasImage: Bool,
+        files: [ClipboardFileReference]
+    ) -> String {
+        let fields = searchableFields(
+            plainText: plainText,
+            ocrText: ocrText,
+            hasImage: hasImage,
+            files: files
+        )
+        return foldForSearch(fields.joined(separator: "\u{1E}"))
+    }
 
     public init(
         plainText: String,
@@ -121,11 +211,12 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
         source: ClipboardSource? = nil,
         image: ClipboardAsset? = nil,
         files: [ClipboardFileReference] = [],
-        ocrText: String? = nil
+        ocrText: String? = nil,
+        pinnedAt: Date? = nil
     ) {
-        // `ocrText` is not part of the id: it is read out of the picture
-        // after the entry exists, and an identity that changed when the
-        // reading arrived would stop matching the row it was stored under.
+        // `ocrText` and `pinnedAt` are not part of the id: they change after
+        // the entry exists, and an identity that changed with them would stop
+        // matching the row it was stored under.
         self.id = Self.makeID(
             plainText: plainText,
             rtfData: rtfData,
@@ -144,24 +235,48 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
         self.source = source
         self.image = image
         self.files = files
+        self.pinnedAt = pinnedAt
+        self.storedIsRichText = rtfData != nil || rtfdData != nil
+    }
+
+    /// Lightweight initializer used by paginated SQLite list/search queries:
+    /// preserves the stored primary key `id` without loading or rehashing
+    /// `rtf`/`rtfd`/`representations` blobs.
+    init(
+        storedID: String,
+        plainText: String,
+        createdAt: Date,
+        updatedAt: Date,
+        source: ClipboardSource?,
+        image: ClipboardAsset?,
+        files: [ClipboardFileReference],
+        ocrText: String?,
+        pinnedAt: Date?,
+        isRichText: Bool
+    ) {
+        self.id = storedID
+        self.plainText = plainText
+        self.ocrText = ocrText
+        self.rtfData = nil
+        self.rtfdData = nil
+        self.additionalRepresentations = []
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.source = source
+        self.image = image
+        self.files = files
+        self.pinnedAt = pinnedAt
+        self.storedIsRichText = isRichText
     }
 
     /// Text the picker search matches against, including file paths.
     public var searchableText: [String] {
-        var values = [plainText]
-
-        if plainText.isEmpty, image != nil {
-            values.append("image")
-
-            if let ocrText {
-                values.append(ocrText)
-            }
-        }
-
-        values.append(contentsOf: files.map(\.name))
-        values.append(contentsOf: files.map(\.path))
-
-        return values.filter { !$0.isEmpty }
+        Self.searchableFields(
+            plainText: plainText,
+            ocrText: ocrText,
+            hasImage: image != nil,
+            files: files
+        )
     }
 
     /// What the list and the detail pane show. Image-only copies carry no text.
@@ -498,6 +613,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
         case source
         case image
         case files
+        case pinnedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -514,6 +630,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
         source = try container.decodeIfPresent(ClipboardSource.self, forKey: .source)
         image = try container.decodeIfPresent(ClipboardAsset.self, forKey: .image)
         files = try container.decodeIfPresent([ClipboardFileReference].self, forKey: .files) ?? []
+        pinnedAt = try container.decodeIfPresent(Date.self, forKey: .pinnedAt)
         id = try container.decodeIfPresent(String.self, forKey: .id) ?? Self.makeID(
             plainText: plainText,
             rtfData: rtfData,
@@ -522,6 +639,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
             image: image,
             files: files
         )
+        storedIsRichText = rtfData != nil || rtfdData != nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -540,6 +658,7 @@ public struct ClipboardItem: Codable, Equatable, Identifiable, Sendable {
         if !files.isEmpty {
             try container.encode(files, forKey: .files)
         }
+        try container.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
     }
 }
 
@@ -562,23 +681,52 @@ public struct ClipboardRepresentation: Codable, Equatable, Sendable {
     }
 }
 
+public struct ClipboardHistoryCursor: Equatable, Sendable {
+    public let updatedAt: Date
+    public let id: String
+
+    public init(updatedAt: Date, id: String) {
+        self.updatedAt = updatedAt
+        self.id = id
+    }
+}
+
+public struct ClipboardHistoryPage: Equatable, Sendable {
+    public let pinned: [ClipboardItem]
+    public let items: [ClipboardItem]
+    public let nextCursor: ClipboardHistoryCursor?
+
+    public init(
+        pinned: [ClipboardItem],
+        items: [ClipboardItem],
+        nextCursor: ClipboardHistoryCursor?
+    ) {
+        self.pinned = pinned
+        self.items = items
+        self.nextCursor = nextCursor
+    }
+
+    public static let empty = ClipboardHistoryPage(pinned: [], items: [], nextCursor: nil)
+}
+
 public enum ClipboardConstants {
-    /// A clipboard worth searching rather than a short undo stack: entries
-    /// are a few hundred bytes of text each, so a thousand costs little and
-    /// keeps a week of work within reach.
-    public static let maxStoredItems = 1_000
-    public static let maxVisibleItems = 1_000
+    /// Default retention: 30 days or 1 GB total for unpinned history.
+    public static let defaultHistoryDays = 30
+    public static let defaultHistoryMaxBytes = 1024 * 1024 * 1024
+    public static let pageSize = 50
     public static let maxMenuItemTitleLength = 60
     public static let maxPickerItemTitleLength = 240
     public static let pollInterval: TimeInterval = 0.75
     /// Bigger images are skipped rather than written to the asset store.
-    public static let maxStoredImageBytes = 10 * 1024 * 1024
+    public static let maxStoredImageBytes = 50 * 1024 * 1024
 }
 
 public final class ClipboardHistoryStore {
     /// Settable, since it comes from config that is read after the store is
     /// built and can change while Shorty runs.
-    private var maxStoredItems: Int
+    private var maxStoredItems: Int?
+    private var maxAgeDays: Int?
+    private var maxTotalBytes: Int?
     private let assetStore: ClipboardAssetStore
     private let history: ClipboardHistoryDatabase?
     /// Settable like the limit, since it comes from config read after the
@@ -587,12 +735,16 @@ public final class ClipboardHistoryStore {
 
     public init(
         database: ShortyDatabase? = .shared,
-        maxStoredItems: Int = ClipboardConstants.maxStoredItems,
+        maxStoredItems: Int? = nil,
+        maxAgeDays: Int? = ClipboardConstants.defaultHistoryDays,
+        maxTotalBytes: Int? = ClipboardConstants.defaultHistoryMaxBytes,
         assetStore: ClipboardAssetStore? = nil,
         directory: URL? = nil,
         readsPictures: Bool = true
     ) {
         self.maxStoredItems = maxStoredItems
+        self.maxAgeDays = maxAgeDays
+        self.maxTotalBytes = maxTotalBytes
         self.readsPictures = readsPictures
         // Pictures live beside the database that references them. Left to a
         // fixed path, a store opened on a scratch database swept the real
@@ -618,7 +770,9 @@ public final class ClipboardHistoryStore {
     /// caller point the whole store at a directory of its own.
     public convenience init(
         url: URL,
-        maxStoredItems: Int = ClipboardConstants.maxStoredItems,
+        maxStoredItems: Int? = nil,
+        maxAgeDays: Int? = ClipboardConstants.defaultHistoryDays,
+        maxTotalBytes: Int? = ClipboardConstants.defaultHistoryMaxBytes,
         assetStore: ClipboardAssetStore = ClipboardAssetStore()
     ) {
         self.init(
@@ -626,6 +780,8 @@ public final class ClipboardHistoryStore {
                 url: url.deletingLastPathComponent().appendingPathComponent("Shorty.sqlite")
             ),
             maxStoredItems: maxStoredItems,
+            maxAgeDays: maxAgeDays,
+            maxTotalBytes: maxTotalBytes,
             assetStore: assetStore
         )
     }
@@ -641,21 +797,27 @@ public final class ClipboardHistoryStore {
             .appendingPathComponent("ClipboardHistory.json")
     }
 
-    /// Trims at once when the limit comes down, so a smaller number in the
-    /// config takes effect rather than waiting for the next copy.
     /// Whether copied pictures are read, which the config can turn off.
     public func setReadsPictures(_ reads: Bool) {
         readsPictures = reads
     }
 
-    public func setMaximumItems(_ limit: Int) {
-        guard limit != maxStoredItems else {
+    /// Trims at once when retention tightens, so smaller limits in the config
+    /// take effect rather than waiting for the next copy.
+    public func setRetention(maxDays: Int?, maxBytes: Int?, maxItems: Int?) {
+        guard maxDays != maxAgeDays || maxBytes != maxTotalBytes || maxItems != maxStoredItems else {
             return
         }
 
-        maxStoredItems = limit
+        maxAgeDays = maxDays
+        maxTotalBytes = maxBytes
+        maxStoredItems = maxItems
         trim()
     }
+
+    /// Posted on the main thread whenever an entry lands or gains the text
+    /// read out of its picture, so an open list can catch up.
+    public static let didChangeNotification = Notification.Name("ClipboardHistoryStore.didChange")
 
     public func add(_ item: ClipboardItem) {
         guard let history else {
@@ -665,10 +827,12 @@ public final class ClipboardHistoryStore {
         var savedItem = item
 
         // A copy of something copied before keeps the date it first arrived,
-        // and the app it came from when this time around nobody owned up.
+        // whether it was pinned, and the app it came from when this time around
+        // nobody owned up.
         if let existing = try? history.existing(id: item.id) {
             savedItem.createdAt = existing.createdAt
             savedItem.source = savedItem.source ?? existing.source
+            savedItem.pinnedAt = savedItem.pinnedAt ?? existing.pinnedAt
         }
 
         savedItem.updatedAt = Date()
@@ -677,6 +841,7 @@ public final class ClipboardHistoryStore {
         trim()
 
         readPicture(of: savedItem)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
     /// Reads the pictures already in the history that nothing has been read
@@ -728,6 +893,9 @@ public final class ClipboardHistoryStore {
             }
 
             try? history?.setOCRText(text, for: item.id)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+            }
         }
     }
 
@@ -737,6 +905,21 @@ public final class ClipboardHistoryStore {
         label: "com.shorty.clipboard.recognition",
         qos: .utility
     )
+
+    /// Pins or unpins an entry. Unpinning re-applies the history limit so an
+    /// ancient entry does not stay past the cap once unpinned.
+    @discardableResult
+    public func setPinned(_ pinned: Bool, id: String, at date: Date = Date()) -> Date? {
+        guard let history else {
+            return nil
+        }
+
+        let pinnedAt = try? history.setPinned(pinned, id: id, at: date)
+        if !pinned {
+            trim()
+        }
+        return pinnedAt ?? nil
+    }
 
     /// Forgets one entry, and the image it pointed at when nothing else uses
     /// it. Returns false when the entry had already gone.
@@ -766,12 +949,42 @@ public final class ClipboardHistoryStore {
         return text
     }
 
-    public func recentItems(limit: Int = ClipboardConstants.maxVisibleItems) -> [ClipboardItem] {
+    public func recentItems(limit: Int = ClipboardConstants.pageSize) -> [ClipboardItem] {
         (try? history?.recentItems(limit: limit)) ?? []
     }
 
+    public func item(id: String) -> ClipboardItem? {
+        (try? history?.item(id: id)) ?? nil
+    }
+
+    public func count() -> Int {
+        (try? history?.count()) ?? 0
+    }
+
+    public func search(
+        query: String,
+        cursor: ClipboardHistoryCursor? = nil,
+        limit: Int = ClipboardConstants.pageSize
+    ) -> ClipboardHistoryPage {
+        (try? history?.search(query: query, cursor: cursor, limit: limit)) ?? .empty
+    }
+
+    /// Returns a `@Sendable` search closure capturing only the thread-safe
+    /// database handle, never `self`'s mutable config fields.
+    public func makeSearchHandler() -> @Sendable (String, ClipboardHistoryCursor?, Int) -> ClipboardHistoryPage {
+        let history = history
+        return { query, cursor, limit in
+            (try? history?.search(query: query, cursor: cursor, limit: limit)) ?? .empty
+        }
+    }
+
     private func trim() {
-        guard let history, (try? history.trim(to: maxStoredItems)) == true else {
+        guard let history,
+              (try? history.trim(
+                  maxItems: maxStoredItems,
+                  maxAgeDays: maxAgeDays,
+                  maxBytes: maxTotalBytes
+              )) == true else {
             return
         }
 
@@ -790,9 +1003,6 @@ public final class ClipboardMonitor: NSObject {
     private let pollInterval: TimeInterval
     private var timer: Timer?
     private var cachedChangeCount: Int
-    /// Told about every copy as it lands, so the app can get a head start on
-    /// whatever the item needs looked up.
-    public var didCapture: ((ClipboardItem) -> Void)?
 
     public init(
         store: ClipboardHistoryStore,
@@ -853,7 +1063,6 @@ public final class ClipboardMonitor: NSObject {
         }
 
         store.add(item)
-        didCapture?(item)
     }
 }
 

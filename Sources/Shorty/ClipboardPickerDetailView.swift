@@ -253,19 +253,10 @@ final class ClipboardPickerDetailView: NSView {
         return container
     }
 
-    /// Reads the cards for links the list is showing, before any of them is
-    /// selected. Nothing is drawn: the answers are put away for when they are.
-    func prefetch(_ urls: [URL]) {
-        guard showsLinkPreviews else {
-            return
-        }
-
-        linkPreviews.prefetch(urls)
-    }
-
     /// Shows the card the site offers once it answers, leaving the address on
     /// screen until then, and never replacing a pane the selection has moved
-    /// on from.
+    /// on from. A card already known shows at once; a fetch waits until the
+    /// selection has rested on the link, so arrowing past one reads nothing.
     private func showLinkPreview(for url: URL) {
         shownLink = url
 
@@ -274,14 +265,22 @@ final class ClipboardPickerDetailView: NSView {
             return
         }
 
-        linkPreviews.load(url) { [weak self] result in
-            guard let self, shownLink == url, case let .card(card, image) = result else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.linkFetchDwell) { [weak self] in
+            guard let self, shownLink == url else {
                 return
             }
 
-            present(card, image: image)
+            linkPreviews.load(url) { [weak self] result in
+                guard let self, shownLink == url, case let .card(card, image) = result else {
+                    return
+                }
+
+                present(card, image: image)
+            }
         }
     }
+
+    private static let linkFetchDwell: TimeInterval = 0.35
 
     /// The address stays on screen above the card, since the card shows what
     /// a page is but not where it points.

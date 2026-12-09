@@ -124,12 +124,14 @@ The picker is a floating panel with a search box. Choosing an item pastes it int
 | --- | --- |
 | type | Filter history and snippets |
 | `up` / `down` | Move selection |
+| `cmd+up` / `cmd+down` | Jump a page up or down |
 | `right` | Open folder |
 | `left` / `escape` | Leave folder; `escape` at the top closes the picker |
 | `return` | Paste |
 | `cmd+return` | Copy to the clipboard without pasting |
 | `option+return` | Paste as plain text (no formatting) |
 | `shift+return` | Trim each line, drop empty lines, join with no separator, save as a new history item, and paste |
+| `cmd+.` | Pin or unpin the selected history entry |
 | `shift+backspace` | Delete the selected history entry |
 | `cmd+v` / `cmd+c` / `cmd+x` / `cmd+a` | Edit the search field |
 
@@ -140,17 +142,20 @@ the search box needs for deleting to the start of the line.
 
 ### Clipboard History
 
-- Keeps the last 1000 items, newest first, without duplicates, as one scrollable
-  list. Text costs a few hundred bytes an entry, so the history is something to
-  search rather than a short undo stack. Set your own with:
+- Keeps unpinned history for **30 days** up to **1 GB** total, without duplicates, loaded in pages as you scroll. Set your own retention with:
 
   ```yaml
   clipboard:
-    history-limit: 10000
+    history-days: 30
+    history-max-mb: 1024
+    # Optional count cap:
+    # history-limit: 10000
   ```
 
 - Keeps plain text and rich text (RTF, HTML, etc.).
-- Keeps copied images, up to 10 MB each, beside the history in `ClipboardAssets/`. Pasting writes the image data, not a file path.
+- Pinned items (`cmd+.`) live in a `Pinned` section just above `History` and are
+  never evicted by retention limits.
+- Keeps copied images, up to 50 MB each, beside the history in `ClipboardAssets/`. Pasting writes the image data, not a file path.
 - Reads the words in a copied picture, so a screenshot of an error or a page of
   code is listed by what it says and found by searching for it. Reading happens
   on-device, after the entry is stored, so copying never waits for it; pictures
@@ -172,11 +177,17 @@ the search box needs for deleting to the start of the line.
 - Optional link previews in the detail pane: the same card a social site
   unfurls, built from the page's own `og:` tags, with its picture, title and
   summary. Off by default, because reading a link means fetching it. When
-  enabled, links are fetched as they are copied and for the opening stretch of
-  the list when the picker opens (three requests at a time), and each answer is
-  kept on disk for a week so a link seen before shows its card at once and
-  never asks the site again. A page with no picture of its own shows the site's
-  icon; a page that says nothing about itself shows no card. Turn it on with:
+  enabled, a link is fetched only once you select it and rest on it, never
+  ahead of time, and each answer is kept on disk for a week so a link seen
+  before shows its card at once and never asks the site again. Fetches carry
+  no cookies or saved logins, and are skipped for anything but public
+  `http`/`https` addresses: nothing on this Mac or the local network
+  (`localhost`, private IPs, `.local`, single-word hosts), including through a
+  redirect, and nothing that looks like it carries a secret, such as a
+  `token`, `code` or `signature` in the query or a `reset`, `verify`,
+  `confirm`, `magic` or `login` step in the path. A page with no picture of
+  its own shows the site's icon; a page that says nothing about itself shows
+  no card. Turn it on with:
 
   ```yaml
   clipboard:
@@ -419,7 +430,7 @@ If `~/.shorty/config.yaml` is missing, Shorty falls back to the old `~/config/sh
 
 Shorty reloads the config automatically when you save it.
 
-After code changes, run `./build-app.sh` again, quit Shorty from the menu bar, and reopen `./dist/Shorty.app`.
+After code changes, run `./build-app.sh --install` to rebuild, replace `/Applications/Shorty.app`, and relaunch (set `SHORTY_INSTALL_DIR` to install elsewhere).
 
 ### Accessibility Permission
 
@@ -477,9 +488,9 @@ config. Shorty keeps running whatever loaded before, and the warning clears
 on the next good load.
 
 The menu shows status, config path, and loaded shortcuts, plus `Caffeinate`,
-`Show Windows`, `Reload Config`, `Reveal Config`, `Open Accessibility
-Settings`, and `Quit`. Long lines are shortened in the middle so one path
-cannot stretch the menu; hover for the full text.
+`Show Windows`, `Reload Config`, `Reveal Config`, `Launch at Login`, `Open
+Accessibility Settings`, and `Quit`. Long lines are shortened in the middle so
+one path cannot stretch the menu; hover for the full text.
 
 The app icon is the same cup, full and steaming, in white on a charcoal tile.
 Both come from `Sources/Shorty/CupGlyph.swift`: `build-app.sh` runs

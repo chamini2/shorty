@@ -119,6 +119,12 @@ public enum ClipboardItemDetailBuilder {
             rows.append(contentsOf: sizeRows(for: item.plainText))
         }
 
+        if let pinnedAt = item.pinnedAt {
+            rows.append(
+                ClipboardDetailRow(label: "Pinned", value: dateFormatter.string(from: pinnedAt))
+            )
+        }
+
         rows.append(
             ClipboardDetailRow(label: "Copied", value: dateFormatter.string(from: item.updatedAt))
         )
@@ -163,7 +169,7 @@ public enum ClipboardItemDetailBuilder {
             return .link
         }
 
-        if item.rtfData != nil || item.rtfdData != nil {
+        if item.isRichText {
             return .richText
         }
 
