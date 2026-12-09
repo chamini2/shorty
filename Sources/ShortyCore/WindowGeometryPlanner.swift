@@ -4,11 +4,41 @@ import Foundation
 public enum WindowHalf: Sendable {
     case left
     case right
+    case top
+    case bottom
 }
 
 public enum WindowMoveDirection: Equatable, Sendable {
     case left
     case right
+    case up
+    case down
+
+    /// The half of a display this direction points at.
+    public var half: WindowHalf {
+        switch self {
+        case .left: .left
+        case .right: .right
+        case .up: .top
+        case .down: .bottom
+        }
+    }
+
+    var opposite: WindowMoveDirection {
+        switch self {
+        case .left: .right
+        case .right: .left
+        case .up: .down
+        case .down: .up
+        }
+    }
+}
+
+public enum WindowCorner: Equatable, Sendable {
+    case topLeft
+    case topRight
+    case bottomLeft
+    case bottomRight
 }
 
 public enum WindowGeometryPlanner {
@@ -17,13 +47,112 @@ public enum WindowGeometryPlanner {
     public static func halfFrame(on screen: CGRect, half: WindowHalf) -> CGRect {
         let screen = screen.standardized
         let width = screen.width / 2
+        let height = screen.height / 2
 
         switch half {
         case .left:
             return CGRect(x: screen.minX, y: screen.minY, width: width, height: screen.height)
         case .right:
             return CGRect(x: screen.midX, y: screen.minY, width: width, height: screen.height)
+        case .top:
+            return CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: height)
+        case .bottom:
+            return CGRect(x: screen.minX, y: screen.midY, width: screen.width, height: height)
         }
+    }
+
+    public static func quarterFrame(on screen: CGRect, corner: WindowCorner) -> CGRect {
+        let screen = screen.standardized
+        let size = CGSize(width: screen.width / 2, height: screen.height / 2)
+
+        switch corner {
+        case .topLeft:
+            return CGRect(origin: CGPoint(x: screen.minX, y: screen.minY), size: size)
+        case .topRight:
+            return CGRect(origin: CGPoint(x: screen.midX, y: screen.minY), size: size)
+        case .bottomLeft:
+            return CGRect(origin: CGPoint(x: screen.minX, y: screen.midY), size: size)
+        case .bottomRight:
+            return CGRect(origin: CGPoint(x: screen.midX, y: screen.midY), size: size)
+        }
+    }
+
+    /// The shares a cycling half steps through, one per press, in order.
+    public static let cycleShares: [CGFloat] = [1 / 2, 2 / 3, 1 / 3]
+
+    /// How far a window may sit from a cycle step and still count as on it.
+    /// Generous, because terminals and editors round their size down to whole
+    /// character cells, but well under the sixth of a display between steps.
+    public static let cycleTolerance: CGFloat = 32
+
+    /// Half of the display on the side given, or, when the window already
+    /// fills one of the cycle's shares of that side, the next share.
+    public static func sizeCycleFrame(
+        for windowFrame: CGRect,
+        screens: [CGRect],
+        half: WindowHalf
+    ) -> CGRect? {
+        let screens = orderedScreens(screens)
+        guard let index = screenIndex(containing: windowFrame, screens: screens) else {
+            return nil
+        }
+
+        let screen = screens[index]
+        let current = cycleShares.firstIndex { share in
+            isApproximately(windowFrame, edgeFrame(on: screen, half: half, share: share), tolerance: cycleTolerance)
+        }
+        let next = current.map { ($0 + 1) % cycleShares.count } ?? 0
+
+        return edgeFrame(on: screen, half: half, share: cycleShares[next])
+    }
+
+    /// A share of the display against one of its edges, spanning it the
+    /// other way. Rounded to whole points, like every other layout here.
+    public static func edgeFrame(on screen: CGRect, half: WindowHalf, share: CGFloat) -> CGRect {
+        let screen = screen.standardized
+        let width = (screen.width * share).rounded()
+        let height = (screen.height * share).rounded()
+
+        switch half {
+        case .left:
+            return CGRect(x: screen.minX, y: screen.minY, width: width, height: screen.height)
+        case .right:
+            return CGRect(x: screen.maxX - width, y: screen.minY, width: width, height: screen.height)
+        case .top:
+            return CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: height)
+        case .bottom:
+            return CGRect(x: screen.minX, y: screen.maxY - height, width: screen.width, height: height)
+        }
+    }
+
+    /// Centred at its own size, clamped to the display. A window already
+    /// there becomes the middle third of the display instead.
+    public static func centredFrame(
+        for windowFrame: CGRect,
+        screens: [CGRect],
+        tolerance: CGFloat = defaultTolerance
+    ) -> CGRect? {
+        let screens = orderedScreens(screens)
+        guard let index = screenIndex(containing: windowFrame, screens: screens) else {
+            return nil
+        }
+
+        let screen = screens[index]
+        let windowFrame = windowFrame.standardized
+        let size = CGSize(width: min(windowFrame.width, screen.width), height: min(windowFrame.height, screen.height))
+        let centred = CGRect(
+            x: (screen.midX - size.width / 2).rounded(),
+            y: (screen.midY - size.height / 2).rounded(),
+            width: size.width,
+            height: size.height
+        )
+
+        guard isApproximately(windowFrame, centred, tolerance: tolerance) else {
+            return centred
+        }
+
+        let third = (screen.width / 3).rounded()
+        return CGRect(x: (screen.midX - third / 2).rounded(), y: screen.minY, width: third, height: screen.height)
     }
 
     /// Grows or shrinks a window by a share of its display, keeping it where
@@ -182,6 +311,9 @@ public enum WindowGeometryPlanner {
     /// How much of the display "almost" is.
     public static let almostMaximizeShare: CGFloat = 0.9
 
+    /// How much of the display a single larger or smaller step covers.
+    public static let resizeStep: CGFloat = 0.05
+
     public static func accessibilityFrame(
         screenFrame: CGRect,
         visibleFrame: CGRect,
@@ -199,6 +331,9 @@ public enum WindowGeometryPlanner {
         )
     }
 
+    /// Half of the display in the direction given. A window already there
+    /// moves on to the next display that way, landing in the half nearest the
+    /// one it left; with no display that way, there is nothing to do.
     public static func halfCycleFrame(
         for windowFrame: CGRect,
         screens: [CGRect],
@@ -211,22 +346,18 @@ public enum WindowGeometryPlanner {
         }
 
         let currentScreen = screens[currentIndex]
-        let targetHalf: WindowHalf = direction == .left ? .left : .right
-        let targetFrame = halfFrame(on: currentScreen, half: targetHalf)
+        let targetFrame = halfFrame(on: currentScreen, half: direction.half)
 
         guard isApproximately(windowFrame, targetFrame, tolerance: tolerance) ||
-            isApproximatelyAnchored(windowFrame, to: targetHalf, on: currentScreen, tolerance: tolerance) else {
+            isApproximatelyAnchored(windowFrame, to: direction.half, on: currentScreen, tolerance: tolerance) else {
             return targetFrame
         }
 
-        switch direction {
-        case .left:
-            let destinationIndex = currentIndex > 0 ? currentIndex - 1 : screens.count - 1
-            return halfFrame(on: screens[destinationIndex], half: .right)
-        case .right:
-            let destinationIndex = currentIndex < screens.count - 1 ? currentIndex + 1 : 0
-            return halfFrame(on: screens[destinationIndex], half: .left)
+        guard let destinationIndex = adjacentScreenIndex(from: currentIndex, in: screens, direction: direction) else {
+            return nil
         }
+
+        return halfFrame(on: screens[destinationIndex], half: direction.opposite.half)
     }
 
     public static func monitorMoveFrame(
@@ -235,16 +366,9 @@ public enum WindowGeometryPlanner {
         direction: WindowMoveDirection
     ) -> CGRect? {
         let screens = orderedScreens(screens)
-        guard screens.count > 1, let currentIndex = screenIndex(containing: windowFrame, screens: screens) else {
+        guard let currentIndex = screenIndex(containing: windowFrame, screens: screens),
+              let destinationIndex = adjacentScreenIndex(from: currentIndex, in: screens, direction: direction) else {
             return nil
-        }
-
-        let destinationIndex: Int
-        switch direction {
-        case .left:
-            destinationIndex = currentIndex > 0 ? currentIndex - 1 : screens.count - 1
-        case .right:
-            destinationIndex = currentIndex < screens.count - 1 ? currentIndex + 1 : 0
         }
 
         return proportionalFrame(
@@ -252,6 +376,45 @@ public enum WindowGeometryPlanner {
             from: screens[currentIndex],
             to: screens[destinationIndex]
         )
+    }
+
+    /// The next display in a direction, wrapping round, among screens in
+    /// `orderedScreens` order. Left and right walk that order, so every
+    /// display is reachable whatever the arrangement. Up and down only count
+    /// displays that really are above or below: the nearest one that way,
+    /// else the farthest the other way. Nil when there is no such display.
+    static func adjacentScreenIndex(
+        from index: Int,
+        in screens: [CGRect],
+        direction: WindowMoveDirection
+    ) -> Int? {
+        guard screens.count > 1 else {
+            return nil
+        }
+
+        let current = screens[index]
+
+        switch direction {
+        case .left:
+            return index > 0 ? index - 1 : screens.count - 1
+        case .right:
+            return index < screens.count - 1 ? index + 1 : 0
+        case .up, .down:
+            let above = screens.indices.filter { screens[$0].maxY <= current.minY + defaultTolerance }
+            let below = screens.indices.filter { screens[$0].minY >= current.maxY - defaultTolerance }
+
+            // Ties go to the display most nearly in line with this one.
+            func first(_ candidates: [Int], by key: (CGRect) -> CGFloat) -> Int? {
+                candidates.min { lhs, rhs in
+                    (key(screens[lhs]), abs(screens[lhs].midX - current.midX)) <
+                        (key(screens[rhs]), abs(screens[rhs].midX - current.midX))
+                }
+            }
+
+            return direction == .up
+                ? first(above) { -$0.maxY } ?? first(below) { -$0.minY }
+                : first(below) { $0.minY } ?? first(above) { $0.minY }
+        }
     }
 
     public static func screenIndex(containing windowFrame: CGRect, screens: [CGRect]) -> Int? {
@@ -366,6 +529,9 @@ public enum WindowGeometryPlanner {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
+    /// A window pinned to the edge of a half and spanning the display the
+    /// other way, but wider (or taller) than the half: what an app that
+    /// rounds its size, or a ⅔ cycle step, leaves behind.
     private static func isApproximatelyAnchored(
         _ frame: CGRect,
         to half: WindowHalf,
@@ -376,18 +542,30 @@ public enum WindowGeometryPlanner {
         let screen = screen.standardized
         let target = halfFrame(on: screen, half: half)
 
-        guard frame.width > target.width + tolerance,
-              frame.width < screen.width - tolerance,
-              abs(frame.minY - screen.minY) <= tolerance,
-              abs(frame.height - screen.height) <= tolerance else {
-            return false
-        }
-
         switch half {
-        case .left:
-            return abs(frame.minX - screen.minX) <= tolerance
-        case .right:
-            return abs(frame.maxX - screen.maxX) <= tolerance
+        case .left, .right:
+            guard frame.width > target.width + tolerance,
+                  frame.width < screen.width - tolerance,
+                  abs(frame.minY - screen.minY) <= tolerance,
+                  abs(frame.height - screen.height) <= tolerance else {
+                return false
+            }
+
+            return half == .left
+                ? abs(frame.minX - screen.minX) <= tolerance
+                : abs(frame.maxX - screen.maxX) <= tolerance
+
+        case .top, .bottom:
+            guard frame.height > target.height + tolerance,
+                  frame.height < screen.height - tolerance,
+                  abs(frame.minX - screen.minX) <= tolerance,
+                  abs(frame.width - screen.width) <= tolerance else {
+                return false
+            }
+
+            return half == .top
+                ? abs(frame.minY - screen.minY) <= tolerance
+                : abs(frame.maxY - screen.maxY) <= tolerance
         }
     }
 

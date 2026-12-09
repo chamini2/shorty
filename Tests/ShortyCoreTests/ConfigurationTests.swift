@@ -438,7 +438,7 @@ final class ConfigurationTests: XCTestCase {
         )
 
         let configuration = try ConfigurationLoader.load(from: url)
-        XCTAssertFalse(configuration.bindings.windowMovementEnabled)
+        XCTAssertTrue(configuration.bindings.windowMoves.isEmpty)
         XCTAssertFalse(configuration.bindings.windowSwitcherEnabled)
         XCTAssertEqual(configuration.shortcuts.first?.hotKey.normalizedValue, "ctrl+option+left")
     }
@@ -460,10 +460,26 @@ final class ConfigurationTests: XCTestCase {
         )
 
         let configuration = try ConfigurationLoader.load(from: url)
-        XCTAssertEqual(configuration.bindings.moveWindowLeftHalf?.normalizedValue, "cmd+ctrl+left")
-        XCTAssertNil(configuration.bindings.maximizeWindow)
-        XCTAssertEqual(configuration.bindings.moveWindowRightHalf, DefaultHotKeys.moveWindowRightHalf)
-        XCTAssertTrue(configuration.bindings.windowMovementEnabled)
+        XCTAssertEqual(configuration.bindings.windowMoves[.leftHalf]?.normalizedValue, "cmd+ctrl+left")
+        XCTAssertNil(configuration.bindings.windowMoves[.maximize])
+        XCTAssertEqual(configuration.bindings.windowMoves[.rightHalf], WindowMoveBinding.rightHalf.defaultHotKey)
+        XCTAssertEqual(configuration.bindings.windowMoves[.leftCycle]?.normalizedValue, "ctrl+option+shift+left")
+    }
+
+    func testBindsAWindowCommandThatStartsUnbound() throws {
+        let url = try temporaryConfigURL(
+            extension: "yaml",
+            contents: """
+            hotkeys:
+              window-movement:
+                cascade: ctrl+option+s
+            """
+        )
+
+        let configuration = try ConfigurationLoader.load(from: url)
+        XCTAssertEqual(configuration.bindings.windowMoves[.cascade]?.normalizedValue, "ctrl+option+s")
+        XCTAssertEqual(WindowMoveBinding.cascade.command, .cascade(.space))
+        XCTAssertNil(HotKeyBindings.default.windowMoves[.cascade])
     }
 
     func testAcceptsHotkeyOnlyConfiguration() throws {
