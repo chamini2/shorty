@@ -75,7 +75,7 @@ final class WindowGeometryPlannerTests: XCTestCase {
         XCTAssertTrue(WindowGeometryPlanner.isApproximately(returned, window), "comes back where it was")
     }
 
-    func testHalfCycleWrapsWithinOneDisplay() throws {
+    func testHalfCycleStaysPutWithOneDisplay() throws {
         let screen = CGRect(x: 0, y: 39, width: 2056, height: 1290)
         let window = CGRect(x: 172, y: 132, width: 1728, height: 1071)
 
@@ -84,11 +84,9 @@ final class WindowGeometryPlannerTests: XCTestCase {
         )
         XCTAssertEqual(left, CGRect(x: 0, y: 39, width: 1028, height: 1290))
 
-        // With nowhere else to go, pressing left again swaps to the other half.
-        let again = try XCTUnwrap(
-            WindowGeometryPlanner.halfCycleFrame(for: left, screens: [screen], direction: .left)
-        )
-        XCTAssertEqual(again, CGRect(x: 1028, y: 39, width: 1028, height: 1290))
+        // With nowhere else to go, pressing left again does nothing rather
+        // than throwing the window to the right half.
+        XCTAssertNil(WindowGeometryPlanner.halfCycleFrame(for: left, screens: [screen], direction: .left))
     }
 
     func testSizeComparisonToleratesSmallDifferences() {
@@ -381,6 +379,101 @@ final class WindowGeometryPlannerTests: XCTestCase {
                 screens: screens
             ),
             0
+        )
+    }
+
+    func testSizeCycleStepsThroughHalfTwoThirdsAndAThird() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        var frame = CGRect(x: 300, y: 200, width: 400, height: 300)
+        var widths: [CGFloat] = []
+
+        for _ in 0..<4 {
+            frame = try XCTUnwrap(WindowGeometryPlanner.sizeCycleFrame(for: frame, screens: [screen], half: .right))
+            XCTAssertEqual(frame.maxX, screen.maxX)
+            XCTAssertEqual(frame.height, screen.height)
+            widths.append(frame.width)
+        }
+
+        XCTAssertEqual(widths, [600, 800, 400, 600])
+    }
+
+    func testSizeCycleRecognisesAStepTheAppRoundedDown() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        // A terminal asked for the top half kept whole rows, so it is a
+        // little short, but it is still on the first step.
+        let rounded = CGRect(x: 0, y: 0, width: 1200, height: 437)
+
+        XCTAssertEqual(
+            WindowGeometryPlanner.sizeCycleFrame(for: rounded, screens: [screen], half: .top),
+            CGRect(x: 0, y: 0, width: 1200, height: 600)
+        )
+    }
+
+    func testHalfCycleTreatsATwoThirdsStepAsAlreadyThere() {
+        let screens = [
+            CGRect(x: 0, y: 0, width: 1200, height: 900),
+            CGRect(x: 1200, y: 0, width: 1000, height: 800),
+        ]
+        let twoThirds = CGRect(x: 0, y: 0, width: 800, height: 900)
+        let third = CGRect(x: 0, y: 0, width: 400, height: 900)
+
+        XCTAssertEqual(
+            WindowGeometryPlanner.halfCycleFrame(for: twoThirds, screens: screens, direction: .left),
+            CGRect(x: 1700, y: 0, width: 500, height: 800)
+        )
+        XCTAssertEqual(
+            WindowGeometryPlanner.halfCycleFrame(for: third, screens: screens, direction: .left),
+            CGRect(x: 0, y: 0, width: 600, height: 900)
+        )
+    }
+
+    func testVerticalHalfMovesToTheDisplayAboveAndWraps() {
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 920)
+        let above = CGRect(x: -200, y: -1080, width: 1920, height: 1080)
+        let screens = [laptop, above]
+        let topHalf = WindowGeometryPlanner.halfFrame(on: laptop, half: .top)
+
+        XCTAssertEqual(
+            WindowGeometryPlanner.halfCycleFrame(for: topHalf, screens: screens, direction: .up),
+            CGRect(x: -200, y: -540, width: 1920, height: 540)
+        )
+
+        // Nothing below the laptop, so down from its bottom half wraps to the
+        // farthest display up, landing on that one's top half.
+        let bottomHalf = WindowGeometryPlanner.halfFrame(on: laptop, half: .bottom)
+        XCTAssertEqual(
+            WindowGeometryPlanner.halfCycleFrame(for: bottomHalf, screens: screens, direction: .down),
+            CGRect(x: -200, y: -1080, width: 1920, height: 540)
+        )
+    }
+
+    func testVerticalMovesIgnoreDisplaysSideBySide() {
+        let screens = [
+            CGRect(x: 0, y: 0, width: 1000, height: 800),
+            CGRect(x: 1000, y: 0, width: 1200, height: 900),
+        ]
+        let window = CGRect(x: 100, y: 100, width: 500, height: 400)
+
+        XCTAssertNil(WindowGeometryPlanner.monitorMoveFrame(for: window, screens: screens, direction: .up))
+        XCTAssertNil(
+            WindowGeometryPlanner.halfCycleFrame(
+                for: WindowGeometryPlanner.halfFrame(on: screens[0], half: .bottom),
+                screens: screens,
+                direction: .down
+            )
+        )
+    }
+
+    func testCentreKeepsTheSizeThenTakesTheMiddleThird() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let window = CGRect(x: 10, y: 20, width: 500, height: 300)
+
+        let centred = try XCTUnwrap(WindowGeometryPlanner.centredFrame(for: window, screens: [screen]))
+        XCTAssertEqual(centred, CGRect(x: 350, y: 300, width: 500, height: 300))
+
+        XCTAssertEqual(
+            WindowGeometryPlanner.centredFrame(for: centred, screens: [screen]),
+            CGRect(x: 400, y: 0, width: 400, height: 900)
         )
     }
 }

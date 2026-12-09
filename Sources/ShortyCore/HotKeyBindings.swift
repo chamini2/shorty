@@ -9,13 +9,8 @@ public struct HotKeyBindings: Equatable, Sendable {
     public var scratchPad: KeyCombo?
     public var switcherAllWindows: KeyCombo?
     public var switcherCurrentApp: KeyCombo?
-    public var moveWindowLeftHalf: KeyCombo?
-    public var moveWindowRightHalf: KeyCombo?
-    public var maximizeWindow: KeyCombo?
-    /// Unbound unless asked for: the command box reaches it without a key.
-    public var almostMaximizeWindow: KeyCombo?
-    public var moveWindowToLeftMonitor: KeyCombo?
-    public var moveWindowToRightMonitor: KeyCombo?
+    /// The bound window commands. One missing from the map has no key.
+    public var windowMoves: [WindowMoveBinding: KeyCombo]
 
     public init(
         clipboardMenu: KeyCombo? = nil,
@@ -24,12 +19,7 @@ public struct HotKeyBindings: Equatable, Sendable {
         scratchPad: KeyCombo? = nil,
         switcherAllWindows: KeyCombo? = nil,
         switcherCurrentApp: KeyCombo? = nil,
-        moveWindowLeftHalf: KeyCombo? = nil,
-        moveWindowRightHalf: KeyCombo? = nil,
-        maximizeWindow: KeyCombo? = nil,
-        almostMaximizeWindow: KeyCombo? = nil,
-        moveWindowToLeftMonitor: KeyCombo? = nil,
-        moveWindowToRightMonitor: KeyCombo? = nil
+        windowMoves: [WindowMoveBinding: KeyCombo] = [:]
     ) {
         self.clipboardMenu = clipboardMenu
         self.snippetsMenu = snippetsMenu
@@ -37,12 +27,7 @@ public struct HotKeyBindings: Equatable, Sendable {
         self.scratchPad = scratchPad
         self.switcherAllWindows = switcherAllWindows
         self.switcherCurrentApp = switcherCurrentApp
-        self.moveWindowLeftHalf = moveWindowLeftHalf
-        self.moveWindowRightHalf = moveWindowRightHalf
-        self.maximizeWindow = maximizeWindow
-        self.almostMaximizeWindow = almostMaximizeWindow
-        self.moveWindowToLeftMonitor = moveWindowToLeftMonitor
-        self.moveWindowToRightMonitor = moveWindowToRightMonitor
+        self.windowMoves = windowMoves
     }
 
     public static let `default` = HotKeyBindings(
@@ -52,11 +37,7 @@ public struct HotKeyBindings: Equatable, Sendable {
         scratchPad: DefaultHotKeys.scratchPad,
         switcherAllWindows: DefaultHotKeys.switcherAllWindows,
         switcherCurrentApp: DefaultHotKeys.switcherCurrentApp,
-        moveWindowLeftHalf: DefaultHotKeys.moveWindowLeftHalf,
-        moveWindowRightHalf: DefaultHotKeys.moveWindowRightHalf,
-        maximizeWindow: DefaultHotKeys.maximizeWindow,
-        moveWindowToLeftMonitor: DefaultHotKeys.moveWindowToLeftMonitor,
-        moveWindowToRightMonitor: DefaultHotKeys.moveWindowToRightMonitor
+        windowMoves: WindowMoveBinding.defaults
     )
 
     /// Config name and combo for every bound action, for conflict checks and logs.
@@ -77,12 +58,10 @@ public struct HotKeyBindings: Equatable, Sendable {
         append(HotKeyBindingName.commandBox, commandBox)
         append(HotKeyBindingName.switcherAllWindows, switcherAllWindows)
         append(HotKeyBindingName.switcherCurrentApp, switcherCurrentApp)
-        append(HotKeyBindingName.moveWindowLeftHalf, moveWindowLeftHalf)
-        append(HotKeyBindingName.moveWindowRightHalf, moveWindowRightHalf)
-        append(HotKeyBindingName.maximizeWindow, maximizeWindow)
-        append(HotKeyBindingName.almostMaximizeWindow, almostMaximizeWindow)
-        append(HotKeyBindingName.moveWindowToLeftMonitor, moveWindowToLeftMonitor)
-        append(HotKeyBindingName.moveWindowToRightMonitor, moveWindowToRightMonitor)
+
+        for binding in WindowMoveBinding.allCases {
+            append(binding.configName, windowMoves[binding])
+        }
 
         return actions
     }
@@ -98,15 +77,97 @@ public struct HotKeyBindings: Equatable, Sendable {
     public var clipboardCaptureEnabled: Bool {
         clipboardMenu != nil || snippetsMenu != nil || commandBox != nil || scratchPad != nil
     }
+}
 
-    public var windowMovementEnabled: Bool {
-        moveWindowLeftHalf != nil ||
-            moveWindowRightHalf != nil ||
-            maximizeWindow != nil ||
-            almostMaximizeWindow != nil ||
-            moveWindowToLeftMonitor != nil ||
-            moveWindowToRightMonitor != nil
+/// A window command that can take a key, by its name in the
+/// `hotkeys.window-movement` block.
+public enum WindowMoveBinding: String, CaseIterable, Sendable {
+    case leftHalf = "left-half"
+    case rightHalf = "right-half"
+    case topHalf = "top-half"
+    case bottomHalf = "bottom-half"
+    case leftCycle = "left-cycle"
+    case rightCycle = "right-cycle"
+    case topCycle = "top-cycle"
+    case bottomCycle = "bottom-cycle"
+    case topLeft = "top-left"
+    case topRight = "top-right"
+    case bottomLeft = "bottom-left"
+    case bottomRight = "bottom-right"
+    case center
+    case maximize
+    case almostMaximize = "almost-maximize"
+    case larger
+    case smaller
+    case restore
+    case leftMonitor = "left-monitor"
+    case rightMonitor = "right-monitor"
+    case upMonitor = "up-monitor"
+    case downMonitor = "down-monitor"
+    case cascade
+    case cascadeApp = "cascade-app"
+
+    public var configName: String {
+        "\(HotKeyBindingName.windowMovement).\(rawValue)"
     }
+
+    public var command: WindowMoveCommand {
+        switch self {
+        case .leftHalf: .cycleHalf(.left)
+        case .rightHalf: .cycleHalf(.right)
+        case .topHalf: .cycleHalf(.up)
+        case .bottomHalf: .cycleHalf(.down)
+        case .leftCycle: .cycleSize(.left)
+        case .rightCycle: .cycleSize(.right)
+        case .topCycle: .cycleSize(.up)
+        case .bottomCycle: .cycleSize(.down)
+        case .topLeft: .corner(.topLeft)
+        case .topRight: .corner(.topRight)
+        case .bottomLeft: .corner(.bottomLeft)
+        case .bottomRight: .corner(.bottomRight)
+        case .center: .center
+        case .maximize: .maximize
+        case .almostMaximize: .almostMaximize
+        case .larger: .resize(WindowGeometryPlanner.resizeStep)
+        case .smaller: .resize(-WindowGeometryPlanner.resizeStep)
+        case .restore: .restore
+        case .leftMonitor: .moveToMonitor(.left)
+        case .rightMonitor: .moveToMonitor(.right)
+        case .upMonitor: .moveToMonitor(.up)
+        case .downMonitor: .moveToMonitor(.down)
+        case .cascade: .cascade(.space)
+        case .cascadeApp: .cascade(.application)
+        }
+    }
+
+    /// The key a command has until the config says otherwise. Almost
+    /// maximize, the vertical monitor moves and the cascades start unbound:
+    /// the command box reaches them without taking a key from every app.
+    public var defaultHotKey: KeyCombo? {
+        Self.defaults[self]
+    }
+
+    static let defaults: [WindowMoveBinding: KeyCombo] = ([
+        .leftHalf: "ctrl+option+left",
+        .rightHalf: "ctrl+option+right",
+        .topHalf: "ctrl+option+up",
+        .bottomHalf: "ctrl+option+down",
+        .leftCycle: "ctrl+option+shift+left",
+        .rightCycle: "ctrl+option+shift+right",
+        .topCycle: "ctrl+option+shift+up",
+        .bottomCycle: "ctrl+option+shift+down",
+        .topLeft: "ctrl+option+u",
+        .topRight: "ctrl+option+i",
+        .bottomLeft: "ctrl+option+j",
+        .bottomRight: "ctrl+option+k",
+        .center: "ctrl+option+c",
+        .maximize: "ctrl+option+cmd+up",
+        .larger: "ctrl+option+equal",
+        .smaller: "ctrl+option+minus",
+        .restore: "ctrl+option+delete",
+        .leftMonitor: "ctrl+option+cmd+left",
+        .rightMonitor: "ctrl+option+cmd+right",
+    ] as [WindowMoveBinding: String]).mapValues { try! KeyCombo.parse($0) }
 }
 
 public enum HotKeyBindingName {
@@ -118,12 +179,6 @@ public enum HotKeyBindingName {
     public static let switcherAllWindows = "window-switcher.all-windows"
     public static let switcherCurrentApp = "window-switcher.current-app"
     public static let windowMovement = "window-movement"
-    public static let moveWindowLeftHalf = "window-movement.left-half"
-    public static let moveWindowRightHalf = "window-movement.right-half"
-    public static let maximizeWindow = "window-movement.maximize"
-    public static let almostMaximizeWindow = "window-movement.almost-maximize"
-    public static let moveWindowToLeftMonitor = "window-movement.left-monitor"
-    public static let moveWindowToRightMonitor = "window-movement.right-monitor"
 }
 
 public enum DefaultHotKeys {
@@ -133,9 +188,4 @@ public enum DefaultHotKeys {
     public static let commandBox = try! KeyCombo.parse("option+space")
     public static let switcherAllWindows = try! KeyCombo.parse("cmd+tab")
     public static let switcherCurrentApp = try! KeyCombo.parse("cmd+grave")
-    public static let moveWindowLeftHalf = try! KeyCombo.parse("ctrl+option+left")
-    public static let moveWindowRightHalf = try! KeyCombo.parse("ctrl+option+right")
-    public static let maximizeWindow = try! KeyCombo.parse("ctrl+option+cmd+up")
-    public static let moveWindowToLeftMonitor = try! KeyCombo.parse("ctrl+option+cmd+left")
-    public static let moveWindowToRightMonitor = try! KeyCombo.parse("ctrl+option+cmd+right")
 }

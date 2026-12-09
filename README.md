@@ -90,22 +90,30 @@ If a window matches a configured app shortcut, the switcher shows that shortcut 
 
 ### Window Movement
 
-Rectangle-style hotkeys for the focused window:
+Rectangle-style hotkeys for the focused window. The config name of each is in
+brackets, for the `hotkeys.window-movement` block.
 
 | Hotkey | Action |
 | --- | --- |
-| `ctrl+option+left` | Left half of the current monitor. If already there, right half of the monitor to the left (wraps). |
-| `ctrl+option+right` | Right half of the current monitor. If already there, left half of the monitor to the right (wraps). |
-| `ctrl+option+cmd+up` | Maximize to the current monitor |
-| _(cascade rows)_ | Stacks the windows on this desktop, or just the focused app's, each one down and right of the last. The window you are in stays exactly where it is and the rest flow out from its corner |
-| _(unbound)_ | `almost-maximize`: nine tenths of the monitor, centred |
-| `ctrl+option+cmd+left` | Move to the monitor on the left, keeping proportional position and size (wraps) |
-| `ctrl+option+cmd+right` | Move to the monitor on the right, keeping proportional position and size (wraps) |
+| `ctrl+option+left` (`left-half`) | Left half of the current monitor. If already there, right half of the monitor to the left (wraps). With one monitor, pressing again does nothing. |
+| `ctrl+option+right` (`right-half`) | Right half of the current monitor. If already there, left half of the monitor to the right (wraps). With one monitor, pressing again does nothing. |
+| `ctrl+option+up` (`top-half`) | Top half. If already there, bottom half of the monitor above |
+| `ctrl+option+down` (`bottom-half`) | Bottom half. If already there, top half of the monitor below |
+| `ctrl+option+shift+left/right/up/down` (`left-cycle`, `right-cycle`, `top-cycle`, `bottom-cycle`) | Half of the current monitor on that side. Pressing again steps it to ⅔, then ⅓, then back to ½, without leaving the monitor |
+| `ctrl+option+u/i/j/k` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) | A quarter of the monitor |
+| `ctrl+option+c` (`center`) | Centred at its own size. Pressing again makes it the middle third, full height |
+| `ctrl+option+cmd+up` (`maximize`) | Maximize to the current monitor |
+| `ctrl+option+equal` / `ctrl+option+minus` (`larger`, `smaller`) | Grow or shrink by a twentieth of the monitor |
+| `ctrl+option+delete` (`restore`) | Back where the window was before Shorty first moved it |
+| `ctrl+option+cmd+left/right` (`left-monitor`, `right-monitor`) | Move to the monitor on that side, keeping proportional position and size (wraps) |
+| _(unbound)_ `up-monitor`, `down-monitor` | The same, for monitors above or below |
+| _(unbound)_ `almost-maximize` | Nine tenths of the monitor, centred |
+| _(unbound)_ `cascade`, `cascade-app` | Stacks the windows on this desktop, or just the focused app's, each one down and right of the last. The window you are in stays exactly where it is and the rest flow out from its corner |
 
-The command box holds these and three more: `Make Larger` and `Make Smaller`,
-which step a window by a twentieth of its display, and `Restore`, which puts it
-back where it was before Shorty first moved it. They work whether or not the
-hotkeys above are bound.
+Every one of these except the vertical monitor moves is also in the command
+box, whether or not its hotkey is bound. The plain halves go to the next
+monitor on a second press and the `shift` ones resize instead, so a ⅔ window
+can still be sent across with the plain key.
 
 Windows stay clear of the menu bar and Dock. An app that refuses to resize is
 put back where it was, rather than left moved, and Shorty says which app
@@ -244,7 +252,7 @@ Entries that take you somewhere carry a `›`:
 | `Time ›` | the current time in each configured zone |
 | `Applications ›` | Every app on the machine, with its icon. Opening one brings it forward when it is already running |
 | `Files ›` | Search your home folder by name and contents, through the Spotlight index. Opens on the files you reached for here, then the ones the Mac opened last. `return` opens a file, `cmd+return` reveals it in Finder, `option+return` copies its path |
-| `Window ›` | `Cascade Windows` and `Cascade App Windows`, `Maximize`, `Almost Maximize`, `Make Larger`, `Make Smaller`, the halves, the monitor moves when a second display is attached, and `Restore` |
+| `Window ›` | `Cascade Windows` and `Cascade App Windows`, `Maximize`, `Almost Maximize`, `Make Larger`, `Make Smaller`, the halves, the quarters, `Center`, the monitor moves when a second display is attached, and `Restore` |
 | `Caffeinate` | holds off idle sleep while letting the display sleep, like `caffeinate -i` |
 
 Typing a timestamp or a size converts it, above the commands:
@@ -311,8 +319,10 @@ hotkeys:
   window-movement:
     left-half: ctrl+option+left
     right-half: ctrl+option+right
+    left-cycle: ctrl+option+shift+left
     maximize: ctrl+option+cmd+up
     almost-maximize: ctrl+option+cmd+return
+    restore: off
     left-monitor: ctrl+option+cmd+left
     right-monitor: ctrl+option+cmd+right
 ```
