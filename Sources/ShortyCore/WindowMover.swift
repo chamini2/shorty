@@ -7,7 +7,7 @@ public enum WindowMoveCommand: Equatable, Sendable {
     case cycleHalf(WindowMoveDirection)
     /// Half of the display that way; pressed again, ⅔ then ⅓ then back.
     case cycleSize(WindowMoveDirection)
-    /// A quarter of the display.
+    /// A quarter of the display; pressed again, ⅔ then ⅓ of its width.
     case corner(WindowCorner)
     /// Centred at its own size; pressed again, the middle third.
     case center
@@ -188,10 +188,7 @@ public final class WindowMover {
         case let .cycleSize(direction):
             return WindowGeometryPlanner.sizeCycleFrame(for: currentFrame, screens: screens, half: direction.half)
         case let .corner(corner):
-            let orderedScreens = WindowGeometryPlanner.orderedScreens(screens)
-            return WindowGeometryPlanner.screenIndex(containing: currentFrame, screens: orderedScreens).map {
-                WindowGeometryPlanner.quarterFrame(on: orderedScreens[$0], corner: corner)
-            }
+            return WindowGeometryPlanner.cornerCycleFrame(for: currentFrame, screens: screens, corner: corner)
         case .center:
             return WindowGeometryPlanner.centredFrame(for: currentFrame, screens: screens)
         case .cascade:

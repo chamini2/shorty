@@ -464,6 +464,22 @@ final class WindowGeometryPlannerTests: XCTestCase {
         )
     }
 
+    func testCornerCyclesItsWidthAndKeepsHalfTheHeight() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        var frame = CGRect(x: 300, y: 200, width: 400, height: 300)
+        var widths: [CGFloat] = []
+
+        for _ in 0..<4 {
+            frame = try XCTUnwrap(WindowGeometryPlanner.cornerCycleFrame(for: frame, screens: [screen], corner: .bottomRight))
+            XCTAssertEqual(frame.maxX, screen.maxX)
+            XCTAssertEqual(frame.maxY, screen.maxY)
+            XCTAssertEqual(frame.height, 450)
+            widths.append(frame.width)
+        }
+
+        XCTAssertEqual(widths, [600, 800, 400, 600])
+    }
+
     func testCentreKeepsTheSizeThenTakesTheMiddleThird() throws {
         let screen = CGRect(x: 0, y: 0, width: 1200, height: 900)
         let window = CGRect(x: 10, y: 20, width: 500, height: 300)

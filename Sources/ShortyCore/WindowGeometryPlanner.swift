@@ -61,19 +61,43 @@ public enum WindowGeometryPlanner {
         }
     }
 
-    public static func quarterFrame(on screen: CGRect, corner: WindowCorner) -> CGRect {
+    /// A quarter of the display, or, when the window already fills one of
+    /// the cycle's widths in that corner, the next width. The height stays
+    /// at half the display throughout.
+    public static func cornerCycleFrame(
+        for windowFrame: CGRect,
+        screens: [CGRect],
+        corner: WindowCorner
+    ) -> CGRect? {
+        let screens = orderedScreens(screens)
+        guard let index = screenIndex(containing: windowFrame, screens: screens) else {
+            return nil
+        }
+
+        let screen = screens[index]
+        let current = cycleShares.firstIndex { share in
+            isApproximately(windowFrame, cornerFrame(on: screen, corner: corner, share: share), tolerance: cycleTolerance)
+        }
+        let next = current.map { ($0 + 1) % cycleShares.count } ?? 0
+
+        return cornerFrame(on: screen, corner: corner, share: cycleShares[next])
+    }
+
+    /// A share of the display's width by half its height, in a corner.
+    public static func cornerFrame(on screen: CGRect, corner: WindowCorner, share: CGFloat) -> CGRect {
         let screen = screen.standardized
-        let size = CGSize(width: screen.width / 2, height: screen.height / 2)
+        let width = (screen.width * share).rounded()
+        let height = (screen.height / 2).rounded()
 
         switch corner {
         case .topLeft:
-            return CGRect(origin: CGPoint(x: screen.minX, y: screen.minY), size: size)
+            return CGRect(x: screen.minX, y: screen.minY, width: width, height: height)
         case .topRight:
-            return CGRect(origin: CGPoint(x: screen.midX, y: screen.minY), size: size)
+            return CGRect(x: screen.maxX - width, y: screen.minY, width: width, height: height)
         case .bottomLeft:
-            return CGRect(origin: CGPoint(x: screen.minX, y: screen.midY), size: size)
+            return CGRect(x: screen.minX, y: screen.maxY - height, width: width, height: height)
         case .bottomRight:
-            return CGRect(origin: CGPoint(x: screen.midX, y: screen.midY), size: size)
+            return CGRect(x: screen.maxX - width, y: screen.maxY - height, width: width, height: height)
         }
     }
 
