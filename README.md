@@ -100,7 +100,7 @@ brackets, for the `hotkeys.window-movement` block.
 | `ctrl+option+up` (`top-half`) | Top half. If already there, bottom half of the monitor above |
 | `ctrl+option+down` (`bottom-half`) | Bottom half. If already there, top half of the monitor below |
 | `ctrl+option+shift+left/right/up/down` (`left-cycle`, `right-cycle`, `top-cycle`, `bottom-cycle`) | Half of the current monitor on that side. Pressing again steps it to ⅔, then ⅓, then back to ½, without leaving the monitor |
-| `ctrl+option+u/i/j/k` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) | A quarter of the monitor. Pressing again steps the width to ⅔, then ⅓, then back to ½, keeping half the height |
+| `ctrl+option+shift+u/i/j/k` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) | A quarter of the monitor. Pressing again steps the width to ⅔, then ⅓, then back to ½, keeping half the height |
 | `ctrl+option+c` (`center`) | Centred at its own size. Pressing again makes it the middle third, full height |
 | `ctrl+option+cmd+up` (`maximize`) | Maximize to the current monitor |
 | `ctrl+option+equal` / `ctrl+option+minus` (`larger`, `smaller`) | Grow or shrink by a twentieth of the monitor |

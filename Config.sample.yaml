@@ -16,10 +16,10 @@ hotkeys:
     right-cycle: ctrl+option+shift+right
     top-cycle: ctrl+option+shift+up
     bottom-cycle: ctrl+option+shift+down
-    top-left: ctrl+option+u
-    top-right: ctrl+option+i
-    bottom-left: ctrl+option+j
-    bottom-right: ctrl+option+k
+    top-left: ctrl+option+shift+u
+    top-right: ctrl+option+shift+i
+    bottom-left: ctrl+option+shift+j
+    bottom-right: ctrl+option+shift+k
     center: ctrl+option+c
     maximize: ctrl+option+cmd+up
     almost-maximize: off
