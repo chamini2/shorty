@@ -8,11 +8,16 @@ public struct InstalledApplication: Equatable, Sendable, Identifiable {
     /// Where it was found, shown under the name so two apps of the same name
     /// can be told apart.
     public let directoryName: String
+    /// Other names the app answers to, from its `Info.plist`: a display name
+    /// that differs from the bundle's file name, and the alternate names and
+    /// keywords an app declares for Spotlight, such as `Codex` for ChatGPT.
+    public let aliases: [String]
 
-    public init(name: String, path: String, directoryName: String) {
+    public init(name: String, path: String, directoryName: String, aliases: [String] = []) {
         self.name = name
         self.path = path
         self.directoryName = directoryName
+        self.aliases = aliases
     }
 
     public var id: String {
@@ -153,8 +158,34 @@ public enum ApplicationScanner {
         found[name] = InstalledApplication(
             name: name,
             path: url.path,
-            directoryName: directory.lastPathComponent
+            directoryName: directory.lastPathComponent,
+            aliases: aliases(of: url, besides: name)
         )
+    }
+
+    /// The names an app's `Info.plist` gives it besides `name`: what Spotlight
+    /// matches an app by, beyond its file name.
+    static func aliases(of bundle: URL, besides name: String) -> [String] {
+        guard let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")) else {
+            return []
+        }
+
+        func strings(_ key: String) -> [String] {
+            switch info[key] {
+            case let value as String: [value]
+            case let values as [String]: values
+            default: []
+            }
+        }
+
+        var seen: Set<String> = [name.lowercased()]
+
+        // Keywords often come as one comma-separated string.
+        return ["CFBundleDisplayName", "CFBundleName", "CFBundleAlternateNames", "MDItemKeywords"]
+            .flatMap(strings)
+            .flatMap { $0.split(separator: ",") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
 
     /// The folder's entries, its date taken first: an app added while the

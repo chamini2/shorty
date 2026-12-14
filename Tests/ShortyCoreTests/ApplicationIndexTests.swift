@@ -168,6 +168,25 @@ final class ApplicationIndexTests: XCTestCase {
         XCTAssertEqual(entries.filter { $0.title.hasPrefix("Applications › ") }.count, 10)
     }
 
+    func testAnAppIsFoundByTheOtherNamesItsInfoPlistGivesIt() throws {
+        try makeBundle("Apps/ChatGPT.app")
+        let info: NSDictionary = [
+            "CFBundleName": "ChatGPT",
+            "CFBundleAlternateNames": ["Codex"],
+            "MDItemKeywords": "codex",
+        ]
+        try info.write(to: root.appendingPathComponent("Apps/ChatGPT.app/Contents/Info.plist"))
+
+        let apps = ApplicationScanner.scan(directories: [root.appendingPathComponent("Apps")], bundlePaths: []).applications
+
+        // The file name and repeats in another case are not aliases again.
+        XCTAssertEqual(apps.first?.aliases, ["Codex"])
+        XCTAssertEqual(
+            CommandCatalog.rootEntries(query: "codex", applications: apps).first?.title,
+            "Applications › ChatGPT"
+        )
+    }
+
     /// Shared with the scan closure, which is `@Sendable`.
     private final class ScanCounter: @unchecked Sendable {
         var count = 0
