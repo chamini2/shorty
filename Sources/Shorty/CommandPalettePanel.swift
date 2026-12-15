@@ -1068,7 +1068,8 @@ private final class CommandPaletteEntryRowView: NSView {
             value: entry.title,
             note: entry.detail,
             alignment: .left,
-            isSelected: isSelected
+            isSelected: isSelected,
+            dimsSyntax: true
         )
         let answer = Self.resultColumn(
             value: entry.trailing ?? "",
@@ -1112,13 +1113,23 @@ private final class CommandPaletteEntryRowView: NSView {
         value: String,
         note: String?,
         alignment: NSTextAlignment,
-        isSelected: Bool
+        isSelected: Bool,
+        dimsSyntax: Bool = false
     ) -> NSStackView {
         let valueField = NSTextField(labelWithString: value)
         valueField.font = .systemFont(ofSize: Metrics.resultValueFontSize, weight: .semibold)
         valueField.textColor = isSelected ? .labelColor : .secondaryLabelColor
         valueField.alignment = alignment
         valueField.lineBreakMode = .byTruncatingTail
+
+        if dimsSyntax {
+            valueField.attributedStringValue = syntaxDimmed(
+                value,
+                font: valueField.font,
+                color: valueField.textColor ?? .labelColor,
+                alignment: alignment
+            )
+        }
 
         let column = NSStackView(views: [valueField])
         column.orientation = .vertical
@@ -1137,6 +1148,45 @@ private final class CommandPaletteEntryRowView: NSView {
 
         return column
     }
+
+    /// The values in full colour and the syntax between them faded, as a sum
+    /// is read: `(12:00 PM → now) × 100 km/h` leads the eye to the numbers.
+    /// Faded are parentheses, operators standing between values, and the
+    /// joining words; a slash or minus inside `km/h` or `-5` is part of the
+    /// value and stays.
+    private static func syntaxDimmed(
+        _ text: String,
+        font: NSFont?,
+        color: NSColor,
+        alignment: NSTextAlignment
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byTruncatingTail
+
+        var base: [NSAttributedString.Key: Any] = [.foregroundColor: color, .paragraphStyle: paragraph]
+        base[.font] = font
+        let styled = NSMutableAttributedString(string: text, attributes: base)
+        let nsText = text as NSString
+
+        for pattern in syntaxPatterns {
+            for match in pattern.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
+                styled.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: match.range)
+            }
+        }
+
+        return styled
+    }
+
+    private static let syntaxPatterns: [NSRegularExpression] = [
+        // Parentheses, the symbols that only ever join values, and a comma
+        // between arguments (`max(2, 3)`), not the one grouping `1,234`.
+        #"[()×÷→^]|,(?=\s)"#,
+        // An operator standing alone between spaces: `5 - 3`, not `UTC-8`.
+        #"(?<=\s)[-−+*/<>=≤≥≠]+(?=\s)"#,
+        // The joining words; `in` after a number is inches, a value.
+        #"(?i)\b(?:to|as|into|of|off|per|and|or|not)\b|(?<![0-9]\s)\bin\b"#,
+    ].map { try! NSRegularExpression(pattern: $0) }
 
     /// Name on top, where it is read first, and the path under it in full.
     /// Half a search for `README` comes back with the same name every time,
