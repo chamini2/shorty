@@ -29,7 +29,7 @@ final class ApplicationIndexTests: XCTestCase {
         try makeBundle("Apps/Utilities/Terminal.app")
         try makeBundle("Apps/NotAnApp.txt")
 
-        let found = ApplicationScanner.scan(directories: [root.appendingPathComponent("Apps")], bundlePaths: [])
+        let found = ApplicationScanner.scan(directories: [root.appendingPathComponent("Apps")], bundlePaths: []).applications
 
         XCTAssertEqual(found.map(\.name), ["Safari", "Terminal"])
         XCTAssertEqual(found.first { $0.name == "Terminal" }?.directoryName, "Utilities")
@@ -40,7 +40,7 @@ final class ApplicationIndexTests: XCTestCase {
         try makeBundle("Apps/Xcode.app")
         try makeBundle("Apps/Xcode.app/Contents/Applications/Instruments.app")
 
-        let found = ApplicationScanner.scan(directories: [root.appendingPathComponent("Apps")], bundlePaths: [])
+        let found = ApplicationScanner.scan(directories: [root.appendingPathComponent("Apps")], bundlePaths: []).applications
 
         XCTAssertEqual(found.map(\.name), ["Xcode"])
     }
@@ -54,14 +54,14 @@ final class ApplicationIndexTests: XCTestCase {
         let found = ApplicationScanner.scan(
             directories: [],
             bundlePaths: [root.appendingPathComponent("CoreServices/Finder.app").path]
-        )
+        ).applications
 
         XCTAssertEqual(found.map(\.name), ["Finder"])
     }
 
     func testAMissingNamedBundleIsSkipped() {
         XCTAssertTrue(
-            ApplicationScanner.scan(directories: [], bundlePaths: ["/nowhere/Nothing.app"]).isEmpty
+            ApplicationScanner.scan(directories: [], bundlePaths: ["/nowhere/Nothing.app"]).applications.isEmpty
         )
     }
 
@@ -75,28 +75,59 @@ final class ApplicationIndexTests: XCTestCase {
                 root.appendingPathComponent("Second"),
             ],
             bundlePaths: []
-        )
+        ).applications
 
         XCTAssertEqual(found.count, 1)
         XCTAssertEqual(found.first?.directoryName, "First")
     }
 
-    func testTheIndexScansOnceUntilItIsStale() {
-        // Counted through a reference, since the scan is `@Sendable` and a
-        // captured `var` cannot be mutated from one.
-        let scans = ScanCounter()
-        let index = ApplicationIndex {
+    /// An index over `Apps` and a missing `Home`, counting its scans through a
+    /// reference, since the scan is `@Sendable` and a captured `var` cannot be
+    /// mutated from one.
+    private func makeIndex(counting scans: ScanCounter) -> ApplicationIndex {
+        let directories = [root.appendingPathComponent("Apps"), root.appendingPathComponent("Home")]
+
+        return ApplicationIndex {
             scans.count += 1
-            return [InstalledApplication(name: "Mail", path: "/Applications/Mail.app", directoryName: "Applications")]
+            return ApplicationScanner.scan(directories: directories, bundlePaths: [])
         }
-        let start = Date()
+    }
 
-        XCTAssertEqual(index.current(now: start).map(\.name), ["Mail"])
-        _ = index.current(now: start.addingTimeInterval(1))
+    func testTheIndexScansOnceWhileNothingChanges() throws {
+        try makeBundle("Apps/Mail.app")
+        try makeBundle("Apps/Utilities/Terminal.app")
+        let scans = ScanCounter()
+        let index = makeIndex(counting: scans)
+
+        XCTAssertEqual(index.current().map(\.name), ["Mail", "Terminal"])
+        _ = index.current()
         XCTAssertEqual(scans.count, 1, "a second opening of the box should not rescan the disk")
+    }
 
-        _ = index.current(now: start.addingTimeInterval(ApplicationIndex.refreshInterval + 1))
-        XCTAssertEqual(scans.count, 2, "an installed app should be found eventually")
+    func testAnInstalledAppIsThereTheNextTimeTheBoxOpens() throws {
+        try makeBundle("Apps/Mail.app")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Apps/Utilities"),
+            withIntermediateDirectories: true
+        )
+        let index = makeIndex(counting: ScanCounter())
+        XCTAssertEqual(index.current().map(\.name), ["Mail"])
+
+        try makeBundle("Apps/Zed.app")
+        XCTAssertEqual(index.current().map(\.name), ["Mail", "Zed"], "installed at the top")
+
+        try makeBundle("Apps/Utilities/Terminal.app")
+        XCTAssertEqual(index.current().map(\.name), ["Mail", "Terminal", "Zed"], "installed one folder down")
+
+        try makeBundle("Home/Notes.app")
+        XCTAssertEqual(
+            index.current().map(\.name),
+            ["Mail", "Notes", "Terminal", "Zed"],
+            "installed in a folder that did not exist before"
+        )
+
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Apps/Zed.app"))
+        XCTAssertEqual(index.current().map(\.name), ["Mail", "Notes", "Terminal"], "uninstalled")
     }
 
     func testApplicationsReachTheCommandBoxAsAGroup() throws {

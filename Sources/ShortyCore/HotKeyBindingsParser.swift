@@ -122,22 +122,11 @@ public enum HotKeyBindingsParser {
 
                 let name = "\(HotKeyBindingName.windowMovement).\(key)"
 
-                switch key {
-                case "left-half":
-                    bindings.moveWindowLeftHalf = try combo(from: pair.value, name: name)
-                case "right-half":
-                    bindings.moveWindowRightHalf = try combo(from: pair.value, name: name)
-                case "maximize":
-                    bindings.maximizeWindow = try combo(from: pair.value, name: name)
-                case "almost-maximize":
-                    bindings.almostMaximizeWindow = try combo(from: pair.value, name: name)
-                case "left-monitor":
-                    bindings.moveWindowToLeftMonitor = try combo(from: pair.value, name: name)
-                case "right-monitor":
-                    bindings.moveWindowToRightMonitor = try combo(from: pair.value, name: name)
-                default:
+                guard let binding = WindowMoveBinding(rawValue: key) else {
                     throw HotKeyBindingsError.unknownBinding(name)
                 }
+
+                bindings.windowMoves[binding] = try combo(from: pair.value, name: name)
             }
 
             return
@@ -149,12 +138,7 @@ public enum HotKeyBindingsParser {
             )
         }
 
-        bindings.moveWindowLeftHalf = nil
-        bindings.moveWindowRightHalf = nil
-        bindings.maximizeWindow = nil
-        bindings.almostMaximizeWindow = nil
-        bindings.moveWindowToLeftMonitor = nil
-        bindings.moveWindowToRightMonitor = nil
+        bindings.windowMoves = [:]
     }
 
     /// The switcher cycles while its modifiers stay down, so a bare key cannot drive it.

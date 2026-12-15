@@ -10,9 +10,28 @@ hotkeys:
   window-movement:
     left-half: ctrl+option+left
     right-half: ctrl+option+right
+    top-half: ctrl+option+up
+    bottom-half: ctrl+option+down
+    left-cycle: ctrl+option+shift+left
+    right-cycle: ctrl+option+shift+right
+    top-cycle: ctrl+option+shift+up
+    bottom-cycle: ctrl+option+shift+down
+    top-left: ctrl+option+shift+u
+    top-right: ctrl+option+shift+i
+    bottom-left: ctrl+option+shift+j
+    bottom-right: ctrl+option+shift+k
+    center: ctrl+option+c
     maximize: ctrl+option+cmd+up
+    almost-maximize: off
+    larger: ctrl+option+equal
+    smaller: ctrl+option+minus
+    restore: ctrl+option+delete
     left-monitor: ctrl+option+cmd+left
     right-monitor: ctrl+option+cmd+right
+    up-monitor: off
+    down-monitor: off
+    cascade: off
+    cascade-app: off
 
 shortcuts:
   bundle-and-title-regex:

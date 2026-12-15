@@ -3,7 +3,14 @@ import AppKit
 import Foundation
 
 public enum WindowMoveCommand: Equatable, Sendable {
+    /// Half of the display that way; pressed again, the next display.
     case cycleHalf(WindowMoveDirection)
+    /// Half of the display that way; pressed again, ⅔ then ⅓ then back.
+    case cycleSize(WindowMoveDirection)
+    /// A quarter of the display; pressed again, ⅔ then ⅓ of its width.
+    case corner(WindowCorner)
+    /// Centred at its own size; pressed again, the middle third.
+    case center
     case maximize
     /// Maximize but leave a margin, so the window still reads as a window.
     case almostMaximize
@@ -83,13 +90,18 @@ public final class WindowMover {
             readableWindowCount += 1
             console.info("Trying window move candidate `\(candidate.source)` at \(Self.describe(currentFrame)).")
 
+            // The candidates are ways of reaching the focused window, best
+            // first. Nowhere to put the first readable one is an answer about
+            // that window, not a reason to move whatever comes next.
             guard let targetFrame = targetFrame(
                 for: command,
                 window: candidate.window,
                 currentFrame: currentFrame,
                 screens: screens
             ) else {
-                continue
+                let message = Self.noTargetMessage(for: command)
+                console.info(message)
+                return ActivationResult(succeeded: false, message: message)
             }
 
             let fullScreenAttribute = "AXFullScreen" as CFString
@@ -149,14 +161,6 @@ public final class WindowMover {
             return ActivationResult(succeeded: false, message: message)
         }
 
-        if case let .resize(step) = command {
-            let message = step > 0
-                ? "Window is already as large as the display."
-                : "Window is already as small as Shorty will make it."
-            console.info(message)
-            return ActivationResult(succeeded: false, message: message)
-        }
-
         let message = "Focused window refused move or resize after trying \(readableWindowCount) candidate(s)."
         console.error(message)
         return ActivationResult(succeeded: false, message: message)
@@ -181,6 +185,12 @@ public final class WindowMover {
                 screens: screens,
                 direction: direction
             )
+        case let .cycleSize(direction):
+            return WindowGeometryPlanner.sizeCycleFrame(for: currentFrame, screens: screens, half: direction.half)
+        case let .corner(corner):
+            return WindowGeometryPlanner.cornerCycleFrame(for: currentFrame, screens: screens, corner: corner)
+        case .center:
+            return WindowGeometryPlanner.centredFrame(for: currentFrame, screens: screens)
         case .cascade:
             // Handled before a single window is ever chosen.
             return nil
@@ -202,6 +212,42 @@ public final class WindowMover {
                 screens: screens,
                 direction: direction
             )
+        }
+    }
+
+    /// Why there was nowhere to put the window, for a command that had none.
+    private static func noTargetMessage(for command: WindowMoveCommand) -> String {
+        switch command {
+        case .restore:
+            return "Nothing to restore: Shorty has not moved this window."
+        case let .resize(step):
+            return step > 0
+                ? "Window is already as large as the display."
+                : "Window is already as small as Shorty will make it."
+        case let .cycleHalf(direction):
+            return "Already in the \(describe(direction.half)) half, with no display \(describe(direction)) to move to."
+        case let .moveToMonitor(direction):
+            return "No display \(describe(direction)) to move to."
+        default:
+            return "The focused window is not on any display."
+        }
+    }
+
+    private static func describe(_ half: WindowHalf) -> String {
+        switch half {
+        case .left: "left"
+        case .right: "right"
+        case .top: "top"
+        case .bottom: "bottom"
+        }
+    }
+
+    private static func describe(_ direction: WindowMoveDirection) -> String {
+        switch direction {
+        case .left: "to the left"
+        case .right: "to the right"
+        case .up: "above"
+        case .down: "below"
         }
     }
 

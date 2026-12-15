@@ -272,22 +272,13 @@ public final class ShortyController {
             self?.scratchPadHandler?()
         }
 
-        let moveBindings: [(KeyCombo?, WindowMoveCommand)] = [
-            (loadedBindings.moveWindowLeftHalf, .cycleHalf(.left)),
-            (loadedBindings.moveWindowRightHalf, .cycleHalf(.right)),
-            (loadedBindings.maximizeWindow, .maximize),
-            (loadedBindings.almostMaximizeWindow, .almostMaximize),
-            (loadedBindings.moveWindowToLeftMonitor, .moveToMonitor(.left)),
-            (loadedBindings.moveWindowToRightMonitor, .moveToMonitor(.right)),
-        ]
-
-        for (hotKey, command) in moveBindings {
-            guard let hotKey else {
+        for binding in WindowMoveBinding.allCases {
+            guard let hotKey = loadedBindings.windowMoves[binding] else {
                 continue
             }
 
             append(hotKey) { [weak self] in
-                self?.moveFocusedWindow(command, hotKey: hotKey.normalizedValue)
+                self?.moveFocusedWindow(binding.command, hotKey: hotKey.normalizedValue)
             }
         }
 

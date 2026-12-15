@@ -395,10 +395,10 @@ public enum CommandCatalog {
         }
     }
 
-    /// Maximize first, as the one most often wanted, then the halves, then
-    /// the monitor moves, and the undo last. The monitor moves are left out
-    /// with a single display, where they can only report that there is
-    /// nowhere to go.
+    /// Maximize first, as the one most often wanted, then the halves,
+    /// corners and centre, then the monitor moves, and the undo last. The
+    /// monitor moves are left out with a single display, where they can only
+    /// report that there is nowhere to go.
     private static func windowEntries(screenCount: Int) -> [CommandEntry] {
         var entries = [
             windowEntry("maximize", "Maximize", .maximize, ["full", "fill"]),
@@ -408,10 +408,17 @@ public enum CommandCatalog {
                 .almostMaximize,
                 ["nearly", "centre", "center", "big"]
             ),
-            windowEntry("larger", "Make Larger", .resize(sizeStep), ["bigger", "grow", "expand", "wider"]),
-            windowEntry("smaller", "Make Smaller", .resize(-sizeStep), ["shrink", "reduce", "narrower"]),
+            windowEntry("larger", "Make Larger", .resize(WindowGeometryPlanner.resizeStep), ["bigger", "grow", "expand", "wider"]),
+            windowEntry("smaller", "Make Smaller", .resize(-WindowGeometryPlanner.resizeStep), ["shrink", "reduce", "narrower"]),
             windowEntry("left-half", "Left Half", .cycleHalf(.left), ["half", "split"]),
             windowEntry("right-half", "Right Half", .cycleHalf(.right), ["half", "split"]),
+            windowEntry("top-half", "Top Half", .cycleHalf(.up), ["half", "split", "upper"]),
+            windowEntry("bottom-half", "Bottom Half", .cycleHalf(.down), ["half", "split", "lower"]),
+            windowEntry("top-left", "Top Left Quarter", .corner(.topLeft), ["quarter", "corner"]),
+            windowEntry("top-right", "Top Right Quarter", .corner(.topRight), ["quarter", "corner"]),
+            windowEntry("bottom-left", "Bottom Left Quarter", .corner(.bottomLeft), ["quarter", "corner"]),
+            windowEntry("bottom-right", "Bottom Right Quarter", .corner(.bottomRight), ["quarter", "corner"]),
+            windowEntry("center", "Center", .center, ["centre", "middle", "third"]),
         ]
 
         if screenCount > 1 {
@@ -445,9 +452,6 @@ public enum CommandCatalog {
 
         return entries
     }
-
-    /// How much of the display a single larger or smaller step covers.
-    private static let sizeStep: CGFloat = 0.05
 
     private static func windowEntry(
         _ id: String,

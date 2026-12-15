@@ -20,6 +20,15 @@ public struct InstalledApplication: Equatable, Sendable, Identifiable {
     }
 }
 
+/// What a scan found, and what it read to find it.
+public struct ApplicationScan: Sendable {
+    public let applications: [InstalledApplication]
+    /// When each folder the scan listed, and each named bundle, last changed;
+    /// `nil` where it was missing. Adding, removing or renaming an entry moves
+    /// its folder's date, so the scan holds for as long as these do.
+    public let stamps: [String: Date?]
+}
+
 /// Finds the apps installed on the machine.
 ///
 /// A plain directory listing rather than Spotlight: the places apps live are
@@ -75,12 +84,14 @@ public enum ApplicationScanner {
         directories: [URL] = defaultDirectories,
         bundlePaths: [String] = defaultBundlePaths,
         fileManager: FileManager = .default
-    ) -> [InstalledApplication] {
+    ) -> ApplicationScan {
         var found: [String: InstalledApplication] = [:]
+        var stamps: [String: Date?] = [:]
 
         for path in bundlePaths {
             let url = URL(fileURLWithPath: path)
 
+            stamps.updateValue(modificationDate(of: path), forKey: path)
             guard fileManager.fileExists(atPath: path) else {
                 continue
             }
@@ -89,7 +100,7 @@ public enum ApplicationScanner {
         }
 
         for directory in directories {
-            for url in contents(of: directory, fileManager: fileManager) {
+            for url in contents(of: directory, stamps: &stamps, fileManager: fileManager) {
                 if url.pathExtension == "app" {
                     add(url, in: directory, to: &found)
                     continue
@@ -101,15 +112,31 @@ public enum ApplicationScanner {
                     continue
                 }
 
-                for nested in contents(of: url, fileManager: fileManager) where nested.pathExtension == "app" {
+                for nested in contents(of: url, stamps: &stamps, fileManager: fileManager)
+                    where nested.pathExtension == "app" {
                     add(nested, in: url, to: &found)
                 }
             }
         }
 
-        return found.values.sorted {
+        let applications = found.values.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+
+        return ApplicationScan(applications: applications, stamps: stamps)
+    }
+
+    /// When `path` last changed, following links, or `nil` when it is missing.
+    /// A `stat`, so cheap enough to check every folder each time the box opens.
+    public static func modificationDate(of path: String) -> Date? {
+        var info = stat()
+        guard stat(path, &info) == 0 else {
+            return nil
+        }
+
+        let time = info.st_mtimespec
+
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
     }
 
     private static func add(
@@ -130,8 +157,16 @@ public enum ApplicationScanner {
         )
     }
 
-    private static func contents(of directory: URL, fileManager: FileManager) -> [URL] {
-        (try? fileManager.contentsOfDirectory(
+    /// The folder's entries, its date taken first: an app added while the
+    /// folder is being read then moves the date past the one recorded.
+    private static func contents(
+        of directory: URL,
+        stamps: inout [String: Date?],
+        fileManager: FileManager
+    ) -> [URL] {
+        stamps.updateValue(modificationDate(of: directory.path), forKey: directory.path)
+
+        return (try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
@@ -146,28 +181,26 @@ public enum ApplicationScanner {
     }
 }
 
-/// The scan, kept for a while. Apps are installed rarely and the box is opened
-/// often, so the list is read once and refreshed when it has had time to go
-/// out of date.
+/// The scan, kept until a folder it read changes. Apps are installed rarely
+/// and the box is opened often, so each opening only compares the folders'
+/// dates, and the disk is listed again once one of them has moved: an app
+/// installed a moment ago is there the next time the box opens.
 public final class ApplicationIndex {
-    public static let refreshInterval: TimeInterval = 60
+    private let scan: @Sendable () -> ApplicationScan
+    private var last: ApplicationScan?
 
-    private let scan: @Sendable () -> [InstalledApplication]
-    private var applications: [InstalledApplication] = []
-    private var scannedAt: Date?
-
-    public init(scan: @escaping @Sendable () -> [InstalledApplication] = { ApplicationScanner.scan() }) {
+    public init(scan: @escaping @Sendable () -> ApplicationScan = { ApplicationScanner.scan() }) {
         self.scan = scan
     }
 
-    public func current(now: Date = Date()) -> [InstalledApplication] {
-        if let scannedAt, now.timeIntervalSince(scannedAt) < Self.refreshInterval {
-            return applications
+    public func current() -> [InstalledApplication] {
+        if let last, last.stamps.allSatisfy({ ApplicationScanner.modificationDate(of: $0.key) == $0.value }) {
+            return last.applications
         }
 
-        applications = scan()
-        scannedAt = now
+        let fresh = scan()
+        last = fresh
 
-        return applications
+        return fresh.applications
     }
 }
