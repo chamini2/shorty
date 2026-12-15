@@ -352,7 +352,34 @@ final class ExpressionAnswersTests: XCTestCase {
         XCTAssertEqual(try top("3600 s").value, "1 hour")
         let minutes = try top("90m")
         XCTAssertEqual(minutes.value, "1 hour 30 minutes")
-        // `m` may be metres, which the unit converter answers.
-        XCTAssertEqual(minutes.confidence, 50)
+        // `m` is metres first, which the unit converter answers above this.
+        XCTAssertEqual(minutes.confidence, 40)
+    }
+
+    /// A span inside something larger shows its ends, and two readings of a
+    /// zone never share a left side.
+    func testASpanInsideAnExpressionShowsItsEnds() throws {
+        let row = try top("(10am to now) * 100 km/h")
+        XCTAssertEqual(row.question, "(10:00 AM → now) × 100 km/h")
+
+        let readings = rows("(((10am in tokyo) + 2hr) to now) * (20*5 km/h)")
+        XCTAssertEqual(readings.count, 2)
+        XCTAssertFalse(readings.contains { $0.question.contains("()") })
+        XCTAssertEqual(Set(readings.map(\.question)).count, readings.count)
+        XCTAssertTrue(readings.allSatisfy { $0.question.contains("Tokyo") })
+    }
+
+    /// A bare `m` is metres first; minutes come second, or first when metres
+    /// make no sense.
+    func testABareMIsMetresFirst() throws {
+        let both = rows("5m + 3m")
+        XCTAssertEqual(both.first?.value, "8 m")
+        XCTAssertEqual(both.dropFirst().first?.kind, .duration)
+        XCTAssertEqual(try top("1h30m + 45m").value, "2 hours 15 minutes")
+        XCTAssertEqual(try top("3:30pm + 45m").value, "4:15 PM")
+
+        let lone = AnswerEngine.answers(for: "90m", now: now, localTimeZone: madrid, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(lone.first?.kind, .unit)
+        XCTAssertEqual(lone.dropFirst().first?.value, "1 hour 30 minutes")
     }
 }

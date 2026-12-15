@@ -133,7 +133,9 @@ public enum ExpressionAnswers {
                             slashDates: slashDates,
                             epochs: epochs
                         )
-                        let penalty = clockPenalty + (minutes ? 0 : 1) + (slashDates ? 0 : 1) + (epochs ? 1 : 0)
+                        // A bare `m` is metres first; minutes when metres do
+                        // not add up (`1h30m`, `now - 15m`) or as a second row.
+                        let penalty = clockPenalty + (minutes ? 1 : 0) + (slashDates ? 0 : 1) + (epochs ? 1 : 0)
                         all.append((choices, penalty))
                     }
                 }
@@ -316,7 +318,8 @@ struct ExpressionRows {
                 return nil
             }
 
-            confidence = duration.bareM ? 50 : 70
+            // Below the unit converter's `90m` as metres.
+            confidence = duration.bareM ? 40 : 70
         }
 
         return Answer(

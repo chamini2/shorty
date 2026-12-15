@@ -398,8 +398,10 @@ left side says it read the time in yours.
   is: `3pm pst`. One after `in` or `to` is where to show it, and may be found by
   search, so `in peru` works.
 - Durations: `1h`, `30m`, `2d`, `1w`, `3mo`, `1y`, spelled out as `2 hours`
-  if you prefer, or `3:45` as hours and minutes. `m` is minutes and `mo` is
-  months. Months and years follow the calendar, so `jan 31 + 1mo` is Feb 28 and
+  if you prefer, or `3:45` as hours and minutes. A bare `m` is metres first
+  and minutes second, or minutes alone where metres make no sense (`1h30m`,
+  `now - 15m`); `mo` is months. Months and years follow the calendar, so
+  `jan 31 + 1mo` is Feb 28 and
   `+ 1d` across a daylight-saving change keeps the clock, while `+ 24h` does
   not.
 - Spans keep their sign: `dec 25 to dec 1` is -24 days. A span between two

@@ -250,7 +250,37 @@ struct ExpressionParser {
             span.target = unit
         }
 
-        return ExpressionTerm(value: .duration(span), text: "", operators: 1, involvesTime: true)
+        return ExpressionTerm(value: .duration(span), text: spanText(span), operators: 1, involvesTime: true)
+    }
+
+    /// `12:00 PM Madrid → now`: a span as understood, for when it is part of
+    /// something larger. A span alone is shown from its ends by its own row.
+    /// An end outside your zone is named, so two readings of `10am in spain`
+    /// never look the same.
+    private func spanText(_ span: Duration) -> String {
+        guard let ends = span.ends else {
+            return ""
+        }
+
+        let format = context.format
+
+        func end(_ moment: Moment) -> String {
+            guard !moment.isNow else {
+                return "now"
+            }
+
+            let text = ends.byDay || !moment.timed
+                ? format.compactDay(moment.date, in: moment.zone)
+                : format.clock(moment.date, in: moment.zone)
+
+            guard moment.zone.identifier != format.localZone.identifier else {
+                return text
+            }
+
+            return "\(text) \(format.zoneName(moment.zone, at: moment.date))"
+        }
+
+        return "\(end(ends.from)) → \(end(ends.to))"
     }
 
     private mutating func momentOperand() -> Moment? {
@@ -372,7 +402,7 @@ struct ExpressionParser {
             // `9:15 to 17:40` is a span; `15:00 tokyo to nyc` a conversion.
             if keyword == "to" || keyword == "→", let other = sum(), case let .moment(end) = other.value,
                let span = span(from: moment, to: end, wraps: true) {
-                return ExpressionTerm(value: .duration(span), text: "", operators: 1, involvesTime: true)
+                return ExpressionTerm(value: .duration(span), text: spanText(span), operators: 1, involvesTime: true)
             }
 
             index = start
