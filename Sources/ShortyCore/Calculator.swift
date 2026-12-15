@@ -11,17 +11,51 @@ import Foundation
 /// normal state of a box being typed into, so anything that does not parse
 /// simply has no answer and shows no row.
 public enum Calculator {
-    /// The answer, or nothing when the text is not arithmetic.
-    public static func evaluate(_ text: String) -> Double? {
-        var parser = Parser(text: text)
+    /// The sum as a row: the expression as understood on the left, so a
+    /// typed `x` shows up as the `×` it was taken for.
+    public static func answers(for text: String) -> [Answer] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard let value = parser.parseExpression(minimumPrecedence: 0),
-              parser.isFinished,
-              value.isFinite else {
-            return nil
+        if let percentage = percentageQuestion(trimmed) {
+            return [percentage]
         }
 
-        return value
+        // `2026-12-25` is a date, never 1989.
+        guard !looksLikeDate(trimmed), isWorthEvaluating(trimmed), let value = evaluate(trimmed) else {
+            return []
+        }
+
+        return [
+            Answer(
+                kind: .arithmetic,
+                question: readable(trimmed),
+                value: display(value),
+                copyText: plain(value),
+                confidence: confidence(of: trimmed)
+            ),
+        ]
+    }
+
+    /// The answer, or nothing when the text is not arithmetic.
+    ///
+    /// Read by the same expression reader as times and units, keeping only a
+    /// reading that is a plain number: `12/25` is twelve over twenty-five
+    /// here, whatever else it may also be.
+    public static func evaluate(_ text: String) -> Double? {
+        // A plain number does not depend on the clock, zone or locale.
+        let format = MomentFormat(now: Date(timeIntervalSince1970: 0), localZone: .gmt, locale: Locale(identifier: "en_US_POSIX"))
+
+        for reading in ExpressionAnswers.readings(of: text, format: format) {
+            let term = reading.term
+
+            guard !term.involvesTime, !term.involvesUnits, let value = term.value.asNumber, value.isFinite else {
+                continue
+            }
+
+            return value
+        }
+
+        return nil
     }
 
     /// Whether the text is worth showing an answer for.
@@ -36,7 +70,7 @@ public enum Calculator {
             return false
         }
 
-        let hasOperation = trimmed.contains { "+-*/%^()".contains($0) }
+        let hasOperation = trimmed.contains { "+-*/%^()×÷−".contains($0) }
         let hasWord = trimmed.rangeOfCharacter(from: .letters) != nil
 
         return hasOperation || hasWord
@@ -74,325 +108,172 @@ public enum Calculator {
         return formatter.string(from: NSNumber(value: rounded)) ?? "\(rounded)"
     }
 
-    private static let maximumFractionDigits = 10
-    /// Floating point arithmetic leaves dust: `0.1 + 0.2` is not quite `0.3`.
-    /// Rounding at the tenth decimal sweeps it up without touching any answer
-    /// a person typed.
-    private static let roundingScale: Double = 1e10
-}
-
-/// Reads the text left to right, building the answer as it goes.
-///
-/// Precedence climbing rather than a tree: there is nothing to do with an
-/// expression here but work out its value, so there is no reason to build one.
-private struct Parser {
-    private let characters: [Character]
-    private var index = 0
-    /// Set while reading the right side of `+` or `-`, where a trailing `%`
-    /// belongs to the sum rather than to the number.
-    private var suppressesPercent = false
-
-    init(text: String) {
-        characters = Array(text)
-    }
-
-    var isFinished: Bool {
-        var copy = self
-        copy.skipWhitespace()
-        return copy.index >= copy.characters.count
-    }
-
-    /// Binding power of each operator. Higher binds tighter.
-    private static let precedence: [String: Int] = [
-        "+": 1,
-        "-": 1,
-        "*": 2,
-        "/": 2,
-        "%": 2,
-        "^": 3,
-        "**": 3,
-    ]
-
-    static let powerPrecedence = 3
-
-    /// `2 ^ 3 ^ 2` is 512, not 64: powers group to the right, the way they do
-    /// on paper.
-    private static let rightAssociative: Set<String> = ["^", "**"]
-
-    mutating func parseExpression(minimumPrecedence: Int) -> Double? {
-        guard var left = parseUnary() else {
-            return nil
+    /// How sure an expression is arithmetic. Only a name or a constant on
+    /// its own (`e`, `pi`, `sqrt 2`) is a weak guess: `e` is far more often
+    /// the start of a word. `12/25` reads as a date first.
+    private static func confidence(of text: String) -> Int {
+        if looksLikeDayAndMonth(text) {
+            return 60
         }
 
-        while let op = peekOperator(), let precedence = Self.precedence[op], precedence >= minimumPrecedence {
-            consume(op.count)
+        let hasOperator = text.contains { "+-*/%^×÷−".contains($0) }
+            || text.range(of: #"\d\s*[xX]\s*[\d(.]"#, options: .regularExpression) != nil
 
-            // `45 + 20%` means 54: a percentage added to something is a
-            // share of that something, which is how people say it out loud.
-            if (op == "+" || op == "-"), let share = parsePercentageShare() {
-                left = op == "+" ? left + left * share : left - left * share
-                continue
-            }
-
-            let next = Self.rightAssociative.contains(op) ? precedence : precedence + 1
-
-            guard let right = parseExpression(minimumPrecedence: next) else {
-                return nil
-            }
-
-            guard let value = Self.apply(op, left, right) else {
-                return nil
-            }
-
-            left = value
-        }
-
-        return left
+        return hasOperator ? 90 : 40
     }
 
-    private static func apply(_ op: String, _ left: Double, _ right: Double) -> Double? {
-        switch op {
-        case "+":
-            return left + right
-        case "-":
-            return left - right
-        case "*":
-            return left * right
-        case "/":
-            // No answer rather than an infinity: a box showing `inf` has told
-            // the user nothing they did not already know.
-            return right == 0 ? nil : left / right
-        case "%":
-            return right == 0 ? nil : left.truncatingRemainder(dividingBy: right)
-        case "^", "**":
-            return pow(left, right)
+    private static func looksLikeDate(_ text: String) -> Bool {
+        text.range(of: #"^\d{4}-\d{1,2}-\d{1,2}$"#, options: .regularExpression) != nil
+    }
+
+    /// `12/25`: two small whole numbers either side of a slash.
+    private static func looksLikeDayAndMonth(_ text: String) -> Bool {
+        guard let match = text.firstMatch(of: /^(\d{1,2})\s*\/\s*(\d{1,2})$/),
+              let first = Int(match.1), let second = Int(match.2) else {
+            return false
+        }
+
+        return (1...31).contains(first) && (1...31).contains(second) && min(first, second) <= 12
+    }
+
+    /// The expression as it was read: operators as they are written on
+    /// paper, so `12x4` shows as `12 × 4` and a misread is visible.
+    /// Everything else keeps the spacing it was typed with, and a `-` that
+    /// negates stays a plain minus.
+    private static func readable(_ text: String) -> String {
+        guard let tokens = ExpressionTokenizer.tokens(text) else {
+            return text
+        }
+
+        var result = ""
+        var previous: ExpressionToken?
+        var afterOperator = false
+
+        for (position, token) in tokens.enumerated() {
+            if isBinary(token, after: previous, before: tokens[safe: position + 1]) {
+                result += " \(symbols[token.text] ?? token.text) "
+                afterOperator = true
+            } else {
+                if let previous, !afterOperator, previous.range.upperBound <= token.range.lowerBound,
+                   text[previous.range.upperBound..<token.range.lowerBound].contains(where: \.isWhitespace) {
+                    result += " "
+                }
+
+                switch token.kind {
+                case .slashDate:
+                    result += token.raw.split(separator: "/").joined(separator: " ÷ ")
+                case .symbol:
+                    result += token.text
+                default:
+                    result += token.raw
+                }
+
+                afterOperator = false
+            }
+
+            previous = token
+        }
+
+        return result
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A sign between two values, as opposed to a minus that negates, a `%`
+    /// that makes a percentage, or an `x` inside a word.
+    private static func isBinary(_ token: ExpressionToken, after previous: ExpressionToken?, before next: ExpressionToken?) -> Bool {
+        guard let previous, endsValue(previous) else {
+            return false
+        }
+
+        // `20% of 45` keeps its percentage whole: `of` follows a share.
+        if token.isSymbol("%"), next?.isWord("of") == true {
+            return false
+        }
+
+        if token.isSymbol("%") || token.isWord("x") {
+            return next.map(startsValue) ?? false
+        }
+
+        return token.kind == .symbol && ["+", "-", "*", "/", "^", "<", ">", "<=", ">=", "==", "!="].contains(token.text)
+    }
+
+    private static func endsValue(_ token: ExpressionToken) -> Bool {
+        switch token.kind {
+        case .symbol:
+            token.text == ")" || token.text == "%"
+        case .word:
+            functions[token.text] == nil
         default:
-            return nil
+            true
         }
     }
 
-    /// A trailing `%` on the right of a `+` or `-`, as in `45 + 20%`, read as
-    /// the fraction it stands for.
-    private mutating func parsePercentageShare() -> Double? {
-        let saved = index
-        suppressesPercent = true
-        let parsed = parseUnary()
-        suppressesPercent = false
-
-        guard let value = parsed else {
-            index = saved
-            return nil
-        }
-
-        skipWhitespace()
-
-        guard index < characters.count, characters[index] == "%" else {
-            index = saved
-            return nil
-        }
-
-        // Only when the percentage ends the term: `45 + 20% * 2` is ordinary
-        // arithmetic and should stay that way.
-        index += 1
-        skipWhitespace()
-
-        guard index >= characters.count || characters[index] == ")" else {
-            index = saved
-            return nil
-        }
-
-        return value / 100
+    private static func startsValue(_ token: ExpressionToken) -> Bool {
+        token.kind != .symbol || token.text == "("
     }
 
-    private mutating func parseUnary() -> Double? {
-        skipWhitespace()
+    private static let symbols = ["*": "×", "/": "÷", "-": "−", "x": "×"]
 
-        guard index < characters.count else {
-            return nil
+    /// `what % is 9 of 45`, `9 is what % of 45`, `15% off 80`: the three ways
+    /// a percentage is asked for in words.
+    private static func percentageQuestion(_ text: String) -> Answer? {
+        let lowered = text.lowercased()
+        let number = #"(-?[\d.,_]+)"#
+        let percent = #"(?:%|percent|pct)"#
+
+        if let groups = captures(lowered, #"^what\s*\#(percent)\s*(?:is|of)?\s*\#(number)\s+(?:of|out of)\s+\#(number)\??$"#)
+            ?? captures(lowered, #"^\#(number)\s+(?:is\s+)?what\s*\#(percent)\s+of\s+\#(number)\??$"#),
+            let part = evaluate(groups[0]), let whole = evaluate(groups[1]), whole != 0 {
+            let share = part / whole * 100
+
+            return Answer(
+                kind: .arithmetic,
+                question: "\(display(part)) of \(display(whole))",
+                questionDetail: "as a percentage",
+                value: "\(display(share))%",
+                copyText: "\(plain(share))%",
+                confidence: 90
+            )
         }
 
-        if characters[index] == "-" {
-            index += 1
-            // Looser than a power and tighter than anything else, so `-2^2`
-            // is -4 while `-2 * 3` is still -6.
-            return parseExpression(minimumPrecedence: Self.powerPrecedence).map { -$0 }
-        }
+        if let groups = captures(lowered, #"^\#(number)\s*\#(percent)\s+off\s+\#(number)$"#),
+           let share = evaluate(groups[0]), let whole = evaluate(groups[1]) {
+            let saved = whole * share / 100
+            let value = whole - saved
 
-        if characters[index] == "+" {
-            index += 1
-            return parseUnary()
-        }
-
-        return parsePostfix()
-    }
-
-    /// A value, then whatever follows it that changes it: `20%` on its own is
-    /// `0.2`, and `(3)(4)` is not multiplication by juxtaposition, which only
-    /// ever surprises people.
-    private mutating func parsePostfix() -> Double? {
-        guard let value = parsePrimary() else {
-            return nil
-        }
-
-        skipWhitespace()
-
-        guard !suppressesPercent, index < characters.count, characters[index] == "%" else {
-            return value
-        }
-
-        let saved = index
-        index += 1
-        skipWhitespace()
-
-        // Followed by a word such as `of`, the percentage is a share of what
-        // comes next: `20% of 45` is 9.
-        if matchWord("of") {
-            guard let whole = parseExpression(minimumPrecedence: 2) else {
-                index = saved
-                return value
-            }
-
-            return value / 100 * whole
-        }
-
-        // With a value after it the sign is a remainder, not a percentage:
-        // `10 % 3` is 1, and only `20%` on its own is a fifth.
-        if index < characters.count, startsValue(characters[index]) {
-            index = saved
-            return value
-        }
-
-        return value / 100
-    }
-
-    private mutating func parsePrimary() -> Double? {
-        skipWhitespace()
-
-        guard index < characters.count else {
-            return nil
-        }
-
-        if characters[index] == "(" {
-            index += 1
-
-            guard let value = parseExpression(minimumPrecedence: 0) else {
-                return nil
-            }
-
-            skipWhitespace()
-
-            guard index < characters.count, characters[index] == ")" else {
-                return nil
-            }
-
-            index += 1
-            return value
-        }
-
-        if characters[index].isNumber || characters[index] == "." {
-            return parseNumber()
-        }
-
-        if characters[index].isLetter {
-            return parseNameOrCall()
+            return Answer(
+                kind: .arithmetic,
+                question: "\(display(whole)) − \(display(share))%",
+                questionDetail: "\(display(share))% off",
+                value: display(value),
+                valueDetail: "saves \(display(saved))",
+                copyText: plain(value),
+                confidence: 90
+            )
         }
 
         return nil
     }
 
-    private mutating func parseNumber() -> Double? {
-        var digits = ""
-
-        while index < characters.count {
-            let character = characters[index]
-
-            // `1_000_000` and `1,000,000` are both how people write a million.
-            if character.isNumber || character == "." {
-                digits.append(character)
-                index += 1
-                continue
-            }
-
-            if character == "_" {
-                index += 1
-                continue
-            }
-
-            // A comma only groups digits when it groups them in threes:
-            // `1,234` is a number, while the comma in `log(2,8)` separates
-            // two arguments and reading it as `28` gave a quietly wrong
-            // answer rather than an error.
-            if character == ",", groupsThousands(at: index) {
-                index += 1
-                continue
-            }
-
-            break
-        }
-
-        return Double(digits)
-    }
-
-    /// A constant, or a function applied to what follows it. `sqrt 100` and
-    /// `sqrt(100)` are the same thing; anything taking more than one argument
-    /// needs the parentheses and commas to say where each one ends.
-    private mutating func parseNameOrCall() -> Double? {
-        var name = ""
-
-        while index < characters.count, characters[index].isLetter || characters[index].isNumber {
-            name.append(characters[index])
-            index += 1
-        }
-
-        let lowercased = name.lowercased()
-
-        if let constant = Self.constants[lowercased] {
-            return constant
-        }
-
-        guard let function = Self.functions[lowercased] else {
+    private static func captures(_ text: String, _ pattern: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else {
             return nil
         }
 
-        skipWhitespace()
-
-        if index < characters.count, characters[index] == "(" {
-            index += 1
-            var arguments: [Double] = []
-
-            repeat {
-                guard let argument = parseExpression(minimumPrecedence: 0) else {
-                    return nil
-                }
-
-                arguments.append(argument)
-                skipWhitespace()
-            } while consumeIfPresent(",")
-
-            guard index < characters.count, characters[index] == ")" else {
-                return nil
-            }
-
-            index += 1
-            return function(arguments)
+        return (1..<match.numberOfRanges).compactMap { index in
+            Range(match.range(at: index), in: text).map { String(text[$0]) }
         }
-
-        // Without parentheses it takes one argument, and binds tighter than
-        // any operator: `sqrt 16 + 9` is 13, not 5.
-        guard let argument = parseUnary() else {
-            return nil
-        }
-
-        return function([argument])
     }
 
-    private static let constants: [String: Double] = [
+    static let constants: [String: Double] = [
         "pi": .pi,
         "e": M_E,
         "tau": .pi * 2,
     ]
 
-    private static let functions: [String: @Sendable ([Double]) -> Double?] = [
+    static let functions: [String: @Sendable ([Double]) -> Double?] = [
         "sqrt": single(sqrt),
         "cbrt": single(cbrt),
         "abs": single(abs),
@@ -433,74 +314,9 @@ private struct Parser {
         }
     }
 
-    private mutating func peekOperator() -> String? {
-        skipWhitespace()
-
-        guard index < characters.count else {
-            return nil
-        }
-
-        if characters[index] == "*", index + 1 < characters.count, characters[index + 1] == "*" {
-            return "**"
-        }
-
-        let character = String(characters[index])
-
-        return Self.precedence[character] == nil ? nil : character
-    }
-
-    private mutating func consume(_ count: Int) {
-        index += count
-    }
-
-    private mutating func consumeIfPresent(_ character: Character) -> Bool {
-        skipWhitespace()
-
-        guard index < characters.count, characters[index] == character else {
-            return false
-        }
-
-        index += 1
-        return true
-    }
-
-    private mutating func matchWord(_ word: String) -> Bool {
-        let saved = index
-        var read = ""
-
-        while index < characters.count, characters[index].isLetter {
-            read.append(characters[index])
-            index += 1
-        }
-
-        guard read.lowercased() == word else {
-            index = saved
-            return false
-        }
-
-        return true
-    }
-
-    /// Three digits after the comma, and no fourth: what a thousands
-    /// separator always looks like.
-    private func groupsThousands(at position: Int) -> Bool {
-        let digits = position + 1 ..< position + 4
-
-        guard digits.upperBound <= characters.count,
-              digits.allSatisfy({ characters[$0].isNumber }) else {
-            return false
-        }
-
-        return digits.upperBound >= characters.count || !characters[digits.upperBound].isNumber
-    }
-
-    private func startsValue(_ character: Character) -> Bool {
-        character.isNumber || character.isLetter || character == "(" || character == "."
-    }
-
-    private mutating func skipWhitespace() {
-        while index < characters.count, characters[index].isWhitespace {
-            index += 1
-        }
-    }
+    private static let maximumFractionDigits = 10
+    /// Floating point arithmetic leaves dust: `0.1 + 0.2` is not quite `0.3`.
+    /// Rounding at the tenth decimal sweeps it up without touching any answer
+    /// a person typed.
+    private static let roundingScale: Double = 1e10
 }

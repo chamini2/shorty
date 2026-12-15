@@ -255,13 +255,9 @@ Entries that take you somewhere carry a `›`:
 | `Window ›` | `Cascade Windows` and `Cascade App Windows`, `Maximize`, `Almost Maximize`, `Make Larger`, `Make Smaller`, the halves, the quarters, `Center`, the monitor moves when a second display is attached, and `Restore` |
 | `Caffeinate` | holds off idle sleep while letting the display sleep, like `caffeinate -i` |
 
-Typing a timestamp or a size converts it, above the commands:
-
-| Type | Result |
-| --- | --- |
-| `1700000000` (10 digits) | Epoch seconds as UTC and your own zone, plus "2d 3h ago" |
-| `17000000000000` (14 digits) | Epoch milliseconds, same output |
-| `1.5 gb` (units `b`, `bytes`, `kb`, `mb`, `gb`, `tb`) | The size in every other unit (1024-based) |
+Type or paste a sum, an amount, a date or a timestamp and the box works it
+out above the commands; see [Answers](#answers). The commands it matches are
+still listed under a divider, one arrow press away.
 
 Searching is fuzzy and reaches into lists, so `sf` finds `Time › San Francisco`
 and `maxi` finds `Window › Maximize` without opening either first. Hiding the
@@ -335,56 +331,105 @@ hotkeys:
 
 Bindings apply on config reload, so no restart is needed.
 
-## Calculator
+## Answers
 
-Arithmetic typed into the command box is worked out as you type, and `return`
-copies the answer without the grouping commas.
+Whatever you type or paste into the command box is read as a question, and the
+answers sit above the commands, up to three, surest first. The left side of an
+answer shows what Shorty took the text to mean, including anything it assumed
+(the day, your zone, what a unit stands for), so a wrong guess shows before you
+copy it. `return` copies the answer; numbers come without grouping commas.
 
-`+ - * / %`, `^` and `**` for powers, parentheses, and `1_000_000` or
-`1,000,000` for readability. A comma only groups digits in threes, so the one
-in `log(2,8)` separates arguments rather than making it `log(28)`.
+| Type or paste | Answer |
+| --- | --- |
+| `12x4`, `2^10`, `sqrt 16 + 9`, `45 + 20%`, `20% of 45` | the number |
+| `what % is 9 of 45`, `15% off 80` | `20%`, `68` (saves 12) |
+| `1765432100`, `1765432100123`, `2026-12-08T14:03:00Z`, an email or log date | the moment in your zone, how long ago, and as ISO 8601 or epoch seconds |
+| `3pm pst in rome`, `15:00 tokyo to nyc` | that time in the other zone, day included on both sides |
+| `9am in london` | London's 9am in your zone; your 9am in London second |
+| `now in tokyo`, `time in london`, `tokyo time` | the current time there |
+| `today + 3d`, `now - 1h in pst`, `in 3 weeks`, `3 days ago`, `next friday`, `dec 25`, `12/25` | the date, and how far away it is |
+| `9:15 to 17:40`, `days until dec 25`, `since 2026-01-01`, `dec 25 to dec 1` | the span, signed, in days and weekdays or hours |
+| `1h30m + 45m`, `3:45 + 1:20`, `8h25m * 5`, `90 min in hours` | the duration |
+| `5 km`, `72f`, `6'2"`, `2 cups`, `100 kph`, `5 ft in cm` | the amount in the other system, or in the unit asked for |
+| `1.5 GB`, `4 GiB`, `1 Gb`, `100 mbps`, `3 GiB in MB` | the size, with its exact byte count |
+| `0xff`, `0b1010`, `255 in hex` | the number in another base |
+| `5 km + 300 m`, `100km / 20km/hr`, `1.5 GB / 10 MB/s` | the quantity or duration it comes to |
+| `tomorrow at 10am + (100km / 20km/hr)`, `today 10am + 5h > now + 12h` | the moment, or `true`/`false` |
 
-Functions take their argument with or without parentheses, `sqrt 100` and
-`sqrt(100)` alike, and bind tighter than any operator: `sqrt 16 + 9` is 13.
-More than one argument needs the parentheses and commas.
+### One grammar
 
-- roots and sign: `sqrt`, `cbrt`, `abs`
-- rounding: `round`, `floor`, `ceil`
-- logs: `ln`, `log` (base 10, or `log(2, 8)` for base 2), `log2`, `log10`, `exp`
-- trigonometry, in radians: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`
-- comparison: `min`, `max`
-- constants: `pi`, `e`, `tau`
+Everything is read by one grammar with parentheses, where each value has a
+type: a number, an amount of something (a length, a speed, a data size…), a
+duration, a moment, or true/false. An operator works wherever the types make
+sense and nowhere else, so `5 km + 300 m` is 5.3 km while `5 km + 2 kg` and
+`now + now` have no answer. A unit belongs to the number before it, and `/`
+straight after a unit carries on dividing it: `20km/hr` is a speed, and a
+distance divided by a speed is a duration you can add to a moment.
 
-`%` is a remainder when something follows it and a percentage when nothing
-does: `10 % 3` is 1, `20%` is a fifth, `45 + 20%` is 54, `20% of 45` is 9.
+- Arithmetic: `+ - * / %`, `^` or `**` for powers, `x`, `×`, `÷` and `−` as
+  typed, `1_000_000` or `1,000,000`. A comma only groups digits in threes, so
+  `log(2,8)` has two arguments.
+- Functions take their argument with or without parentheses and bind tighter
+  than any operator, so `sqrt 16 + 9` is 13: `sqrt`, `cbrt`, `abs`, `round`,
+  `floor`, `ceil`, `ln`, `log` (base 10, or `log(2, 8)`), `log2`, `log10`,
+  `exp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` (radians), `min`, `max`;
+  constants `pi`, `e`, `tau`.
+- `%` is a remainder when a value follows it and a percentage otherwise:
+  `10 % 3` is 1, `45 + 20%` is 54, `20% of 45` is 9, `2h + 10%` is 2 hours 12
+  minutes.
+- Comparisons `<`, `>`, `<=`, `>=`, `==`, `!=`, then `and`, `or`, `not`, and
+  `true`/`false`.
+- `in`, `to` and `as` convert: to a zone (`in tokyo`), a unit (`in miles`,
+  `in hours`) or a base (`in hex`).
 
-Anything that does not parse shows no row at all, so a half-typed sum and a
-division by zero are quietly nothing rather than an error. A bare number shows
-nothing either: `42` answers itself.
+### Times and dates
 
-## Dates
+Every time is shown with its day, and every zone with its city and offset:
+`Today, Tue Dec 15 · Los Angeles (PST, UTC-8)`. When you name no zone, the
+left side says it read the time in yours.
 
-Date arithmetic typed into the command box, worked out as you type.
+- Moments: `now`, `today`, `tomorrow`, `yesterday`, weekdays (`friday` and
+  `next friday` are the next one after today, `last monday` the one before),
+  `dec 25`, `25 dec`, `december 25 2026`, `2026-12-25`, `12/25` (in your
+  region's order; the left side shows how it was read), clocks such as
+  `15:00`, `3pm`, `noon`, `midnight`, and the two together.
+- Zones: a city, a country, an abbreviation such as `pst` or `cet`, or an
+  identifier such as `Europe/Rome`. A zone after the time is where that time
+  is: `3pm pst`. One after `in` or `to` is where to show it, and may be found by
+  search, so `in peru` works.
+- Durations: `1h`, `30m`, `2d`, `1w`, `3mo`, `1y`, spelled out as `2 hours`
+  if you prefer, or `3:45` as hours and minutes. `m` is minutes and `mo` is
+  months. Months and years follow the calendar, so `jan 31 + 1mo` is Feb 28 and
+  `+ 1d` across a daylight-saving change keeps the clock, while `+ 24h` does
+  not.
+- Spans keep their sign: `dec 25 to dec 1` is -24 days. A span between two
+  clock times alone runs forward, so `22:00 to 6:00` is 8 hours.
+- Pasted timestamps: epoch seconds (10 digits), milliseconds (13),
+  microseconds (16) and nanoseconds (19), ISO 8601, email and HTTP dates, and
+  log stamps.
 
-```
-now - 1h in pst        today + 3d          tomorrow
-now + 1mo              15:00 in tokyo      3:30pm + 45m
-2026-12-25 + 2w        2026-12-25 - now
-```
+### Units and data sizes
 
-A base, any number of intervals, and a zone to read the answer in. The base is
-`now`, `today`, `tomorrow`, `yesterday`, a clock time such as `15:00` or `3pm`,
-a date such as `2026-12-25`, or epoch seconds. Intervals are `1h`, `30m`, `2d`,
-`1w`, `3mo`, `1y`, spelled out as `2 hours` if you prefer. Subtracting one
-moment from another gives the gap between them.
+Lengths, weights, temperatures, volumes, speeds, areas, energy, pressure,
+angles and power, with their usual names and abbreviations. With no unit
+asked for, the answer is in the other measurement system, scaled to read well:
+`5 km` is 3.11 miles, `188 cm` is 6′ 2″, `0.2 km` is 656 feet. A one-letter
+unit is a guess, so the left side spells it out: `5m` reads as metres. Volumes
+are US unless you say `imperial` or `uk`.
 
-Zones come from the same search the Time list uses, so `pst`, `tokyo`,
-`ecuador` and `Europe/Rome` all work.
+Data sizes never leave you to guess which kind of unit you are looking at.
+`KB`, `MB`, `GB` and `TB` are 1000-based, as in Finder, and `KiB`, `MiB`, `GiB`
+and `TiB` are 1024-based. `Kb`, `Mb` and `Gb` (capital prefix, lower-case `b`)
+and `…bps` are bits, shown as `Mbit` so they cannot be misread as bytes. The
+left side names the unit and how many bytes it holds, and the answer gives the
+other base and the exact byte count: `1.5 GB` is `1.4 GiB`, 1,500,000,000
+bytes.
 
-Months and years go through the calendar rather than multiplying seconds, so a
-month later is the same day of the next month and an hour either side of a
-daylight-saving change lands where you would expect. `m` is minutes and `mo` is
-months. `now` on its own shows nothing: the Time list answers that.
+### What gets no answer
+
+Anything that does not read in full: a half-typed sum, `3pm pst in`, a
+division by zero, `km + kg`. A bare number (`42`) answers itself, and `now`,
+`today` and a city alone are for the Time list.
 
 ## Time Zones
 

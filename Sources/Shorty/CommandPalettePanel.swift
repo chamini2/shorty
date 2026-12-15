@@ -14,6 +14,9 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
         static let searchFontSize: CGFloat = 18
         static let resultTopSpacing: CGFloat = 6
         static let rowSpacing: CGFloat = 2
+        /// Between the answers and the commands under them, room for the
+        /// line that sets the two apart.
+        static let sectionSpacing: CGFloat = 13
         static let topOffsetRatio: CGFloat = 0.20
         static let bottomMargin: CGFloat = 20
     }
@@ -549,7 +552,14 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
             view.removeFromSuperview()
         }
 
+        // The divider is the one view that is not arranged.
+        for view in stackView.subviews {
+            view.removeFromSuperview()
+        }
+
         icons.prepare(entries.compactMap(\.iconPath))
+
+        let firstCommand = firstCommandIndex
 
         for (index, pair) in zip(entries, rowHeights).enumerated() {
             let row = CommandPaletteEntryRowView(
@@ -563,7 +573,39 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
                 row.widthAnchor.constraint(equalTo: stackView.widthAnchor),
                 row.heightAnchor.constraint(equalToConstant: pair.1),
             ])
+
+            if index + 1 == firstCommand {
+                stackView.setCustomSpacing(Metrics.sectionSpacing, after: row)
+                addSectionDivider(below: row)
+            }
         }
+    }
+
+    /// The answers lead and the commands follow. Set apart so a guess at the
+    /// top never reads as one of the commands, which are still there under it.
+    private var firstCommandIndex: Int? {
+        guard entries.first?.layout == .result else {
+            return nil
+        }
+
+        return entries.firstIndex { $0.layout != .result }
+    }
+
+    /// A hairline in the gap under the last answer. Not an arranged view, so
+    /// the stack keeps exactly one view per entry.
+    private func addSectionDivider(below row: NSView) {
+        let divider = NSView()
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.08).cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        stackView.addSubview(divider)
+
+        NSLayoutConstraint.activate([
+            divider.leadingAnchor.constraint(equalTo: stackView.leadingAnchor, constant: Metrics.horizontalPadding),
+            divider.trailingAnchor.constraint(equalTo: stackView.trailingAnchor, constant: -Metrics.horizontalPadding),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+            divider.centerYAnchor.constraint(equalTo: row.bottomAnchor, constant: Metrics.sectionSpacing / 2),
+        ])
     }
 
     private func moveSelection(by offset: Int) {
@@ -728,8 +770,12 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
             return
         }
 
+        let sectionGap = firstCommandIndex.map { selectedIndex >= $0 } == true
+            ? Metrics.sectionSpacing - Metrics.rowSpacing
+            : 0
         let rowTop = rowHeights.prefix(selectedIndex).reduce(CGFloat(0), +)
             + CGFloat(selectedIndex) * Metrics.rowSpacing
+            + sectionGap
         let rowBottom = rowTop + rowHeights[selectedIndex]
         let viewport = scrollView.contentView.bounds
         var offset = viewport.origin.y

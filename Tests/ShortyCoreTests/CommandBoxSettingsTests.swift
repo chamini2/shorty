@@ -68,15 +68,15 @@ final class CommandBoxSettingsTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
 
         XCTAssertEqual(
-            CommandTransformerEngine.currentTime(in: TimeZone(identifier: "America/Los_Angeles")!, now: now),
+            ZoneClock.currentTime(in: TimeZone(identifier: "America/Los_Angeles")!, now: now),
             "2023-11-14 14:13:20 UTC-8"
         )
         XCTAssertEqual(
-            CommandTransformerEngine.currentTime(in: TimeZone(identifier: "Asia/Kolkata")!, now: now),
+            ZoneClock.currentTime(in: TimeZone(identifier: "Asia/Kolkata")!, now: now),
             "2023-11-15 03:43:20 UTC+5:30"
         )
         XCTAssertEqual(
-            CommandTransformerEngine.currentTime(in: TimeZone(secondsFromGMT: 0)!, now: now),
+            ZoneClock.currentTime(in: TimeZone(secondsFromGMT: 0)!, now: now),
             "2023-11-14 22:13:20 UTC"
         )
     }
@@ -86,8 +86,8 @@ final class CommandBoxSettingsTests: XCTestCase {
         let summer = Date(timeIntervalSince1970: 1_689_000_000)
         let winter = Date(timeIntervalSince1970: 1_700_000_000)
 
-        XCTAssertEqual(CommandTransformerEngine.utcOffsetLabel(of: losAngeles, at: summer), "UTC-7")
-        XCTAssertEqual(CommandTransformerEngine.utcOffsetLabel(of: losAngeles, at: winter), "UTC-8")
+        XCTAssertEqual(ZoneClock.utcOffsetLabel(of: losAngeles, at: summer), "UTC-7")
+        XCTAssertEqual(ZoneClock.utcOffsetLabel(of: losAngeles, at: winter), "UTC-8")
     }
 
     func testLocalZoneIsNamedAfterItsCity() {

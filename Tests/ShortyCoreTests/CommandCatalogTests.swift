@@ -124,8 +124,23 @@ final class CommandCatalogTests: XCTestCase {
     }
 
     func testTypedInputStillConverts() {
-        XCTAssertEqual(root("1700000000").first?.title, "Epoch Seconds")
-        XCTAssertEqual(root("1.5 gb").first?.title, "Disk Size Units")
+        XCTAssertEqual(root("1700000000").first?.layout, .result)
+        XCTAssertEqual(root("1.5 gb").first?.layout, .result)
+        XCTAssertEqual(root("12 * 4").first?.trailing, "48")
+    }
+
+    /// A guess never hides the commands: `e` reads as Euler's number, and
+    /// everything `e` matches is still underneath it.
+    func testAnswersLeadAndTheCommandsFollow() {
+        let entries = root("e")
+
+        XCTAssertEqual(entries.first?.layout, .result)
+        XCTAssertTrue(entries.dropFirst().contains { $0.title == "Time" })
+        XCTAssertEqual(
+            entries.firstIndex { $0.layout != .result },
+            entries.lastIndex { $0.layout == .result }.map { $0 + 1 },
+            "answers are one block at the top"
+        )
     }
 
     func testFiltersByTitleAndKeyword() {
