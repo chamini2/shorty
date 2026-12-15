@@ -375,7 +375,7 @@ public enum CommandCatalog {
                 title: application.name,
                 detail: application.directoryName,
                 action: .openApplication(path: application.path),
-                keywords: [application.directoryName],
+                keywords: [application.directoryName] + application.aliases,
                 iconPath: application.path
             )
         }
