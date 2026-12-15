@@ -423,6 +423,17 @@ struct ExpressionParser {
             term.value = .duration(duration)
             term.convertedUnit = true
             return term
+        case .number, .percent:
+            // `10 / 100 as %`: the number shown as a percentage.
+            guard let number = term.value.asNumber, let token = peek,
+                  token.isSymbol("%") || token.isWord("percent") || token.isWord("pct") else {
+                return nil
+            }
+
+            index += 1
+            term.value = .percent(number * 100)
+            term.convertedUnit = true
+            return term
         case var .quantity(quantity):
             guard let unit = unitExpression(),
                   unit.dimension == quantity.dimension,
@@ -617,6 +628,19 @@ struct ExpressionParser {
 
         if case let .duration(duration) = term.value, duration.ends == nil, let relative = relativeMoment(duration, text: term.text) {
             return relative
+        }
+
+        // `5!` is 120. Whole numbers only, and none past 170!, the last a
+        // Double holds.
+        while let token = peek, token.isSymbol("!"), case let .number(amount) = term.value {
+            guard amount >= 0, amount <= 170, amount == amount.rounded() else {
+                return nil
+            }
+
+            index += 1
+            term.value = .number((1...max(1, Int(amount))).reduce(1.0) { $0 * Double($1) })
+            term.text += "!"
+            term.operators += 1
         }
 
         guard !suppressesPercent, let token = peek, token.isSymbol("%"), let amount = term.value.asNumber else {

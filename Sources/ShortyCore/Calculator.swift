@@ -21,16 +21,19 @@ public enum Calculator {
         }
 
         // `2026-12-25` is a date, never 1989.
-        guard !looksLikeDate(trimmed), isWorthEvaluating(trimmed), let value = evaluate(trimmed) else {
+        guard !looksLikeDate(trimmed), isWorthEvaluating(trimmed), let result = evaluation(trimmed) else {
             return []
         }
+
+        // `10 / 100 as %` answers as the percentage it asked for.
+        let percent = result.asPercent ? result.value * 100 : nil
 
         return [
             Answer(
                 kind: .arithmetic,
                 question: readable(trimmed),
-                value: display(value),
-                copyText: plain(value),
+                value: percent.map { "\(display($0))%" } ?? display(result.value),
+                copyText: percent.map { "\(plain($0))%" } ?? plain(result.value),
                 confidence: confidence(of: trimmed)
             ),
         ]
@@ -42,6 +45,11 @@ public enum Calculator {
     /// reading that is a plain number: `12/25` is twelve over twenty-five
     /// here, whatever else it may also be.
     public static func evaluate(_ text: String) -> Double? {
+        evaluation(text)?.value
+    }
+
+    /// The number, and whether it was asked for as a percentage.
+    private static func evaluation(_ text: String) -> (value: Double, asPercent: Bool)? {
         // A plain number does not depend on the clock, zone or locale.
         let format = MomentFormat(now: Date(timeIntervalSince1970: 0), localZone: .gmt, locale: Locale(identifier: "en_US_POSIX"))
 
@@ -52,7 +60,11 @@ public enum Calculator {
                 continue
             }
 
-            return value
+            if case .percent = term.value, term.convertedUnit {
+                return (value, true)
+            }
+
+            return (value, false)
         }
 
         return nil
@@ -70,7 +82,7 @@ public enum Calculator {
             return false
         }
 
-        let hasOperation = trimmed.contains { "+-*/%^()×÷−".contains($0) }
+        let hasOperation = trimmed.contains { "+-*/%^()×÷−!".contains($0) }
         let hasWord = trimmed.rangeOfCharacter(from: .letters) != nil
 
         return hasOperation || hasWord

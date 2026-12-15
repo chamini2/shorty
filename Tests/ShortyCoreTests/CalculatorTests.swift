@@ -113,6 +113,36 @@ final class CalculatorTests: XCTestCase {
         XCTAssertNil(value("0b101"))
     }
 
+    func testAsPercentShowsTheValueAsAPercentage() throws {
+        let row = try XCTUnwrap(Calculator.answers(for: "10 / 100 as %").first)
+        XCTAssertEqual(row.value, "10%")
+        XCTAssertEqual(row.copyText, "10%")
+        XCTAssertEqual(row.question, "10 ÷ 100 as %")
+        XCTAssertEqual(Calculator.answers(for: "1/3 as percent").first?.value, "33.3333333333%")
+        XCTAssertEqual(Calculator.answers(for: "0.25 as %").first?.value, "25%")
+        // `in` after a number is inches, so `to` is the other spelling.
+        XCTAssertEqual(Calculator.answers(for: "(3 + 1) / 8 to %").first?.value, "50%")
+        // Without `as` it stays the remainder and percentage it always was.
+        XCTAssertEqual(Calculator.answers(for: "10 % 3").first?.value, "1")
+        XCTAssertEqual(Calculator.answers(for: "45 + 20%").first?.value, "54")
+    }
+
+    func testFactorials() {
+        XCTAssertEqual(value("5!"), 120)
+        XCTAssertEqual(value("0!"), 1)
+        XCTAssertEqual(value("3!!"), 720)
+        XCTAssertEqual(value("2 * 3!"), 12)
+        XCTAssertEqual(value("(2 + 1)!"), 6)
+        XCTAssertEqual(value("2^3!"), 64)
+        XCTAssertEqual(value("-3!"), -6)
+        XCTAssertEqual(Calculator.answers(for: "5!").first?.question, "5!")
+        XCTAssertEqual(value("5! != 120"), nil, "a comparison is not a number")
+        XCTAssertNil(value("2.5!"))
+        XCTAssertNil(value("(0 - 3)!"))
+        XCTAssertNil(value("171!"))
+        XCTAssertEqual(Calculator.answers(for: "1/5! as %").first?.value, "0.8333333333%")
+    }
+
     func testTheLeftSideShowsTheExpressionAsRead() throws {
         XCTAssertEqual(Calculator.answers(for: "12x4").first?.question, "12 × 4")
         XCTAssertEqual(Calculator.answers(for: "3-2*(4/2)").first?.question, "3 − 2 × (4 ÷ 2)")

@@ -1181,7 +1181,7 @@ private final class CommandPaletteEntryRowView: NSView {
     private static let syntaxPatterns: [NSRegularExpression] = [
         // Parentheses, the symbols that only ever join values, and a comma
         // between arguments (`max(2, 3)`), not the one grouping `1,234`.
-        #"[()×÷→^]|,(?=\s)"#,
+        #"[()×÷→^!]|,(?=\s)"#,
         // An operator standing alone between spaces: `5 - 3`, not `UTC-8`.
         #"(?<=\s)[-−+*/<>=≤≥≠]+(?=\s)"#,
         // The joining words; `in` after a number is inches, a value.

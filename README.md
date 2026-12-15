@@ -341,8 +341,8 @@ copy it. `return` copies the answer; numbers come without grouping commas.
 
 | Type or paste | Answer |
 | --- | --- |
-| `12x4`, `2^10`, `sqrt 16 + 9`, `45 + 20%`, `20% of 45` | the number |
-| `what % is 9 of 45`, `15% off 80` | `20%`, `68` (saves 12) |
+| `12x4`, `2^10`, `5!`, `sqrt 16 + 9`, `45 + 20%`, `20% of 45` | the number |
+| `what % is 9 of 45`, `15% off 80`, `10 / 100 as %` | `20%`, `68` (saves 12), `10%` |
 | `1765432100`, `1765432100123`, `2026-12-08T14:03:00Z`, an email or log date | the moment in your zone, how long ago, and as ISO 8601 or epoch seconds |
 | `3pm pst in rome`, `15:00 tokyo to nyc` | that time in the other zone, day included on both sides |
 | `9am in london` | London's 9am in your zone; your 9am in London second |
