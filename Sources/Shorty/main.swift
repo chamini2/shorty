@@ -76,6 +76,13 @@ do {
         exit(0)
 
     case .run:
+        do {
+            try LaunchOptions.prepareConfigDirectory(
+                sampleURL: Bundle.main.url(forResource: "config.sample", withExtension: "yaml")
+            )
+        } catch {
+            console.error("Could not prepare ~/.shorty: \(error)")
+        }
         let controller = try ShortyController(options: options, console: console)
         let app = NSApplication.shared
         let delegate = AppDelegate(controller: controller)

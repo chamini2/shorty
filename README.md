@@ -429,11 +429,12 @@ best match instead.
 open ./dist/Shorty.app
 ```
 
-The app reads its config from `~/.shorty/config.yaml`:
+The app reads its config from `~/.shorty/config.yaml`. On launch it creates
+`~/.shorty` if missing and writes the bundled sample to
+`~/.shorty/config.sample.yaml`; copy it to start a config:
 
 ```bash
-mkdir -p "$HOME/.shorty"
-cp ./Config.sample.yaml "$HOME/.shorty/config.yaml"
+cp ~/.shorty/config.sample.yaml ~/.shorty/config.yaml
 ```
 
 If `~/.shorty/config.yaml` is missing, Shorty falls back to the old `~/config/shorty.yaml` path. Move that file to `~/.shorty/config.yaml` when you want the hidden folder.

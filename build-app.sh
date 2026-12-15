@@ -39,6 +39,7 @@ fi
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${SHORTY_BIN}" "${MACOS_DIR}/Shorty"
 cp "${SCRIPT_DIR}/Packaging/Shorty-Info.plist" "${CONTENTS_DIR}/Info.plist"
+cp "${SCRIPT_DIR}/Config.sample.yaml" "${RESOURCES_DIR}/config.sample.yaml"
 "${SCRIPT_DIR}/Packaging/make-icon.sh" "${RESOURCES_DIR}/Shorty.icns"
 
 # A stable signing identity keeps the app's designated requirement the same

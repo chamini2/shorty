@@ -97,6 +97,21 @@ public struct LaunchOptions {
             .appendingPathComponent("shorty.yaml")
     }
 
+    /// Creates `~/.shorty` if missing and refreshes `config.sample.yaml` in it
+    /// from `sampleURL` (the copy bundled in Shorty.app). Never touches
+    /// `config.yaml`.
+    public static func prepareConfigDirectory(sampleURL: URL?) throws {
+        let fileManager = FileManager.default
+        let directoryURL = defaultConfigURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+
+        guard let sampleURL, let sample = fileManager.contents(atPath: sampleURL.path) else { return }
+        let targetURL = directoryURL.appendingPathComponent("config.sample.yaml")
+        if fileManager.contents(atPath: targetURL.path) != sample {
+            try sample.write(to: targetURL, options: .atomic)
+        }
+    }
+
     public static func resolvedDefaultConfigURL(
         fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) -> URL {
