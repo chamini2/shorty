@@ -116,8 +116,8 @@ final class ExpressionAnswersTests: XCTestCase {
     func testAConvertedTimeCanBeWorkedWith() throws {
         let row = try top("(1PM PST in UTC) - 1hr")
         XCTAssertEqual(row.kind, .date)
-        XCTAssertEqual(row.question, "1:00 PM")
-        XCTAssertEqual(row.questionDetail, "Today, Tue Dec 15 · Los Angeles (PST, UTC-8) · − 1 hour")
+        XCTAssertEqual(row.question, "12:00 PM")
+        XCTAssertEqual(row.questionDetail, "Today, Tue Dec 15 · Los Angeles (PST, UTC-8) · 1:00 PM − 1 hour")
         XCTAssertEqual(row.value, "8:00 PM")
         XCTAssertEqual(row.valueDetail, "Today, Tue Dec 15 · UTC · in 9 hours 45 minutes")
         XCTAssertEqual(row.copyText, "2026-12-15 20:00")
@@ -125,8 +125,8 @@ final class ExpressionAnswersTests: XCTestCase {
 
     func testAZonesTimeInParenthesesThenMovedAndConvertedAgain() throws {
         let row = try top("(tomorrow 9am in london) + 2hr in argentina")
-        XCTAssertEqual(row.question, "9:00 AM")
-        XCTAssertEqual(row.questionDetail, "Tomorrow, Wed Dec 16 · London (UTC) · + 2 hours")
+        XCTAssertEqual(row.question, "11:00 AM")
+        XCTAssertEqual(row.questionDetail, "Tomorrow, Wed Dec 16 · London (UTC) · 9:00 AM + 2 hours")
         XCTAssertEqual(row.value, "8:00 AM")
         XCTAssertEqual(row.valueDetail, "Tomorrow, Wed Dec 16 · Buenos Aires (UTC-3) · in 1 day")
     }
@@ -203,10 +203,18 @@ final class ExpressionAnswersTests: XCTestCase {
         XCTAssertEqual(row.copyText, "2026-12-18")
         XCTAssertEqual(row.confidence, 90)
 
+        // Across zones the sum is worked on the left and the arrow only
+        // changes the zone, so both clocks are the same moment.
         let earlier = try top("now - 1h in pst")
-        XCTAssertEqual(earlier.question, "11:15 AM")
-        XCTAssertEqual(earlier.questionDetail, "Today, Tue Dec 15 · Madrid (your zone, UTC+1) · − 1 hour")
+        XCTAssertEqual(earlier.question, "10:15 AM")
+        XCTAssertEqual(earlier.questionDetail, "Today, Tue Dec 15 · Madrid (your zone, UTC+1) · 11:15 AM − 1 hour")
         XCTAssertEqual(earlier.value, "1:15 AM")
+
+        let london = try top("london time - 10min")
+        XCTAssertEqual(london.question, "11:05 AM")
+        XCTAssertEqual(london.questionDetail, "Today, Tue Dec 15 · Madrid (your zone, UTC+1) · 11:15 AM − 10 minutes")
+        XCTAssertEqual(london.value, "10:05 AM")
+        XCTAssertEqual(london.valueDetail, "Today, Tue Dec 15 · London (UTC) · 10 minutes ago")
         XCTAssertEqual(earlier.valueDetail, "Today, Tue Dec 15 · Los Angeles (PST, UTC-8) · 1 hour ago")
         XCTAssertEqual(earlier.copyText, "2026-12-15 01:15")
 

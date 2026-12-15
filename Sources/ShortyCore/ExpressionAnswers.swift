@@ -505,11 +505,21 @@ struct ExpressionRows {
         let shown = shownZone(moment)
         let abbreviation = moment.converted ? moment.abbreviation : nil
         let zones = origin.named || moment.converted
+        // Across zones the sum is done on the left, in the zone it started in,
+        // and the arrow is only the change of zone: `london time - 10min`
+        // reads 12:26 PM (from 12:36 PM − 10 minutes) → 4:26 PM London. Each
+        // side is then a clock you can check against the other.
+        let crossesZones = shown.identifier != origin.zone.identifier
+        let leftDate = crossesZones ? moment.date : origin.date
+        let operations = moment.operations.joined(separator: " ")
+        let worked = crossesZones
+            ? "\(origin.timed ? format.clock(origin.date, in: origin.zone) : format.day(origin.date, in: origin.zone)) \(operations)"
+            : operations
 
         let questionDetail = [
-            origin.timed ? format.day(origin.date, in: origin.zone) : nil,
-            zones ? format.zoneLabel(origin.zone, abbreviation: origin.abbreviation, at: origin.date) : nil,
-            moment.operations.joined(separator: " "),
+            origin.timed ? format.day(leftDate, in: origin.zone) : nil,
+            zones ? format.zoneLabel(origin.zone, abbreviation: origin.abbreviation, at: leftDate) : nil,
+            worked,
         ]
 
         let valueDetail = [
@@ -520,7 +530,7 @@ struct ExpressionRows {
 
         return Answer(
             kind: .date,
-            question: origin.timed ? format.clock(origin.date, in: origin.zone) : format.day(origin.date, in: origin.zone),
+            question: origin.timed ? format.clock(leftDate, in: origin.zone) : format.day(leftDate, in: origin.zone),
             questionDetail: questionDetail.compactMap { $0 }.joined(separator: " · "),
             value: moment.timed ? format.clock(moment.date, in: shown) : format.day(moment.date, in: shown),
             valueDetail: valueDetail.compactMap { $0 }.joined(separator: " · "),
