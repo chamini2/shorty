@@ -81,6 +81,9 @@ public struct CommandEntry: Equatable, Identifiable, Sendable {
     /// The row its list opens on. Time marks the local zone: the list is
     /// about elsewhere, but you read it from where you are.
     public let opensSelected: Bool
+    /// An answer that is only a guess (`e`, `9:15`, `5m`): shown, but it
+    /// does not take `return` from a command listed under it.
+    public let isTentative: Bool
 
     public init(
         id: String,
@@ -95,8 +98,10 @@ public struct CommandEntry: Equatable, Identifiable, Sendable {
         trailing: String? = nil,
         trailingDetail: String? = nil,
         symbolName: String? = nil,
-        layout: CommandEntryLayout = .compact
+        layout: CommandEntryLayout = .compact,
+        isTentative: Bool = false
     ) {
+        self.isTentative = isTentative
         self.id = id
         self.title = title
         self.detail = detail
@@ -229,9 +234,26 @@ public enum CommandCatalog {
                     action: .copyText(answer.copyText),
                     trailing: answer.value,
                     trailingDetail: answer.valueDetail,
-                    layout: .result
+                    layout: .result,
+                    isTentative: answer.confidence <= tentativeConfidence
                 )
             }
+    }
+
+    /// Answers this unsure are guesses: a constant, a clock or a bare `m`
+    /// alone, each as often the start of a search.
+    static let tentativeConfidence = 50
+
+    /// The row `return` acts on as you type: the first, unless it is a
+    /// guess with a command under it. `e` shows Euler's number, and `return`
+    /// still opens what `e` was the start of.
+    public static func typedSelection(in entries: [CommandEntry]) -> Int {
+        guard entries.first?.isTentative == true,
+              let command = entries.firstIndex(where: { $0.layout != .result }) else {
+            return 0
+        }
+
+        return command
     }
 
     private static func actionEntries(

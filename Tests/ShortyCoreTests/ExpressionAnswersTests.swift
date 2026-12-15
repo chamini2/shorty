@@ -94,9 +94,21 @@ final class ExpressionAnswersTests: XCTestCase {
     }
 
     func testNothingIsAnsweredForAZoneATimeOrHalfAnExpression() {
-        for text in ["now", "today", "tokyo", "3", "3pm pst in", "banana in tokyo", "(2 + 3", "2 +", "until christmas"] {
+        for text in ["tokyo", "3", "3pm pst in", "banana in tokyo", "(2 + 3", "2 +", "until christmas"] {
             XCTAssertTrue(rows(text).isEmpty, text)
         }
+    }
+
+    func testNowAndTodayAnswerAlone() throws {
+        let now = try top("now")
+        XCTAssertEqual(now.question, "now")
+        XCTAssertEqual(now.questionDetail, "Madrid (your zone, UTC+1)")
+        XCTAssertEqual(now.value, "11:15 AM")
+        XCTAssertEqual(now.valueDetail, "Today, Tue Dec 15")
+        XCTAssertEqual(now.copyText, "2026-12-15 11:15")
+
+        XCTAssertEqual(try top("today").copyText, "2026-12-15")
+        XCTAssertEqual(try top("tomorrow").copyText, "2026-12-16")
     }
 
     // MARK: Parentheses and composition

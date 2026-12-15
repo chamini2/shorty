@@ -430,8 +430,13 @@ bytes.
 ### What gets no answer
 
 Anything that does not read in full: a half-typed sum, `3pm pst in`, a
-division by zero, `km + kg`. A bare number (`42`) answers itself, and `now`,
-`today` and a city alone are for the Time list.
+division by zero, `km + kg`. A bare number (`42`) answers itself, and a city
+alone is for the Time list. `now`, `today` and `tomorrow` alone do answer.
+
+A guess (a constant alone such as `e` or `pi`, a clock alone such as `9:15`,
+a bare `5m`) is shown, but `return` stays with the first command under it,
+since the guess is as often the start of a search; `↑` selects the answer.
+With no command under it, the guess is selected.
 
 ## Time Zones
 

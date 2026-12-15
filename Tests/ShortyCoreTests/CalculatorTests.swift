@@ -171,6 +171,8 @@ final class CalculatorTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(Calculator.answers(for: "120/25").first).confidence, 90)
         // A constant on its own is far more often the start of a word.
         XCTAssertEqual(try XCTUnwrap(Calculator.answers(for: "e").first).confidence, 40)
+        XCTAssertEqual(try XCTUnwrap(Calculator.answers(for: "pi").first).confidence, 40)
+        XCTAssertEqual(try XCTUnwrap(Calculator.answers(for: "2 * pi").first).confidence, 90)
     }
 
     func testTheRowLeadsWithTheAnswer() throws {

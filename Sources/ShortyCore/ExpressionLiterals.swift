@@ -35,19 +35,6 @@ struct MomentLiteral {
         isNow || clock != nil
     }
 
-    /// `now` or `today` alone: what the Time list already answers.
-    var isPlainNow: Bool {
-        if isNow {
-            return true
-        }
-
-        if clock == nil, case .relative(0) = day {
-            return true
-        }
-
-        return false
-    }
-
     /// A clock with no day, which a span may carry past midnight.
     var isClockOnly: Bool {
         day == nil && clock != nil

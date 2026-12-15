@@ -431,11 +431,24 @@ struct ExpressionRows {
     /// A date or time typed alone: the date said in full, so the order a
     /// numeric one was read in is plain, and how far off it is.
     private func literalRow(_ moment: Moment) -> Answer? {
-        guard let literal = moment.literal, !literal.isPlainNow else {
+        guard let literal = moment.literal else {
             return nil
         }
 
         let zone = format.localZone
+
+        // `now`: the clock, the day and the zone it is read in.
+        if literal.isNow {
+            return Answer(
+                kind: .date,
+                question: "now",
+                questionDetail: format.zoneLabel(zone, abbreviation: nil, at: moment.date),
+                value: format.clock(moment.date, in: zone),
+                valueDetail: format.day(moment.date, in: zone),
+                copyText: format.isoMinute(moment.date, in: zone),
+                confidence: 90
+            )
+        }
 
         if !moment.timed {
             return Answer(

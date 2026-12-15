@@ -129,18 +129,33 @@ final class CommandCatalogTests: XCTestCase {
         XCTAssertEqual(root("12 * 4").first?.trailing, "48")
     }
 
-    /// A guess never hides the commands: `e` reads as Euler's number, and
-    /// everything `e` matches is still underneath it.
+    /// A guess never hides the commands: `now` reads as the time, and
+    /// everything `now` matches is still underneath it.
     func testAnswersLeadAndTheCommandsFollow() {
-        let entries = root("e")
+        let entries = root("now")
 
         XCTAssertEqual(entries.first?.layout, .result)
-        XCTAssertTrue(entries.dropFirst().contains { $0.title == "Time" })
+        XCTAssertTrue(entries.dropFirst().contains { $0.title == "Window" })
         XCTAssertEqual(
             entries.firstIndex { $0.layout != .result },
             entries.lastIndex { $0.layout == .result }.map { $0 + 1 },
             "answers are one block at the top"
         )
+    }
+
+    /// A guess shows, but `return` stays with the command it may be the
+    /// start of; a sure answer, or a guess with nothing under it, takes it.
+    func testAGuessedAnswerLeavesReturnToTheCommandUnderIt() {
+        let guess = root("e")
+        XCTAssertEqual(guess.first?.trailing, "2.7182818285")
+        XCTAssertEqual(guess[CommandCatalog.typedSelection(in: guess)].layout, .compact)
+
+        let sure = root("now")
+        XCTAssertEqual(CommandCatalog.typedSelection(in: sure), 0)
+
+        let alone = root("sqrt 2")
+        XCTAssertEqual(alone.count, 1)
+        XCTAssertEqual(CommandCatalog.typedSelection(in: alone), 0)
     }
 
     func testFiltersByTitleAndKeyword() {

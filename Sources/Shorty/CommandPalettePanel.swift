@@ -461,10 +461,11 @@ final class CommandPalettePanelController: NSObject, ShortyBoxContent, NSTextFie
     }
 
     /// A list can name the row it opens on, as Time does with the local zone.
-    /// Typing overrides it: then the best match is what you asked for.
+    /// Typing overrides it: then the best match is what you asked for, and a
+    /// guessed answer leaves `return` to the command under it.
     private func openingSelectionIndex(query: String) -> Int {
         guard query.isEmpty, let index = entries.firstIndex(where: \.opensSelected) else {
-            return 0
+            return CommandCatalog.typedSelection(in: entries)
         }
 
         return index
